@@ -42,3 +42,7 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.temp
+
+# Backups/variants of env files (contain secrets)
+.env.*
+*.env.backup
