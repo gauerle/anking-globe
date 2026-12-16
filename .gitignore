@@ -46,3 +46,6 @@ Thumbs.db
 # Backups/variants of env files (contain secrets)
 .env.*
 *.env.backup
+
+# Cut-out member photos stay on the machine that makes them
+public/cutouts/
