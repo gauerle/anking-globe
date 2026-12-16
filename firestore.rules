@@ -1,10 +1,9 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Config collection - only readable, admins can write
+    // Config collection - server only (functions use the admin SDK)
     match /config/{doc} {
-      allow read: if true;
-      allow write: if false; // Manage via Firebase Console
+      allow read, write: if false;
     }
     
     // Cards collection - public read, authenticated write
@@ -21,7 +20,9 @@ service cloud.firestore {
         request.auth.token.email == email ||
         isAdmin(request.auth.token.email)
       );
-      allow create: if request.auth != null && request.auth.token.email == email;
+      allow create: if request.auth != null && request.auth.token.email == email
+        && request.resource.data.status == 'pending'
+        && !('actionTokenHash' in request.resource.data);
       allow update, delete: if request.auth != null && isAdmin(request.auth.token.email);
     }
     

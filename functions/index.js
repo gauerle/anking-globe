@@ -4,6 +4,7 @@ const admin = require('firebase-admin');
 const express = require('express');
 const cors = require('cors');
 const nodemailer = require('nodemailer');
+const crypto = require('crypto');
 
 admin.initializeApp();
 
@@ -15,26 +16,41 @@ const db = admin.firestore();
 const storage = admin.storage();
 const app = express();
 
-// CORS - Add your GitHub Pages domain here
+const SITE_URL = 'https://gauerle.github.io/anking-globe/';
+
+// Exact origin match only
 const allowedOrigins = [
   'http://localhost:5173',
   'http://localhost:3000',
-  'https://gauerle.github.io', // TODO: Replace with your GitHub username
+  'https://gauerle.github.io',
 ];
 
-app.use(cors({ 
-  origin: (origin, callback) => {
-    if (!origin || allowedOrigins.some(o => origin.startsWith(o))) {
-      callback(null, true);
-    } else {
-      callback(new Error('Not allowed by CORS'));
-    }
-  },
-  credentials: true 
-}));
+// req.protocol reads X-Forwarded-Proto from the Google front end
+app.set('trust proxy', true);
+app.use(cors({ origin: allowedOrigins, credentials: true }));
 app.use(express.json({ limit: '10mb' }));
 
 // ============ HELPER FUNCTIONS ============
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function hashToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+// Base URL of this API as the caller reached it; cloudfunctions.net URLs carry the function name as a path prefix
+function apiBaseUrl(req) {
+  const host = req.get('host');
+  const prefix = host.endsWith('.cloudfunctions.net') ? '/api' : '';
+  return `${req.protocol}://${host}${prefix}`;
+}
 
 async function getAdmins() {
   try {
@@ -48,19 +64,46 @@ async function getAdmins() {
   }
 }
 
+// The token's email counts only once its provider has verified it
+function verifiedEmail(decoded) {
+  return decoded.email_verified ? decoded.email?.toLowerCase() : undefined;
+}
+
+// Verifies the Firebase ID token and allows admins and approved users only
+async function requireApproved(req, res, next) {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  let email;
+  try {
+    const decoded = await admin.auth().verifyIdToken(authHeader.slice('Bearer '.length));
+    email = verifiedEmail(decoded);
+  } catch {
+    return res.status(401).json({ error: 'Invalid or expired token' });
+  }
+  if (!email) return res.status(403).json({ error: 'Forbidden' });
+
+  try {
+    const admins = await getAdmins();
+    if (admins.includes(email)) return next();
+
+    const userDoc = await db.collection('users').doc(email).get();
+    if (userDoc.exists && userDoc.data().status === 'approved') return next();
+
+    return res.status(403).json({ error: 'Forbidden' });
+  } catch (error) {
+    console.error('Auth middleware error:', error.message);
+    return res.status(500).json({ error: 'Server error' });
+  }
+}
+
 // Send email notification for new access request
-async function sendAccessRequestEmail(userEmail, userName, userPicture) {
-  console.log('sendAccessRequestEmail called for:', userEmail);
-  
+async function sendAccessRequestEmail(baseUrl, actionToken, userEmail, userName, userPicture) {
   // Get secrets at runtime
   const emailUser = emailUserSecret.value();
   const emailPass = emailPassSecret.value();
-  
-  console.log('Email config:', { 
-    hasUser: !!emailUser, 
-    hasPass: !!emailPass,
-    user: emailUser ? emailUser.substring(0, 5) + '...' : 'NOT SET'
-  });
   
   if (!emailUser || !emailPass) {
     console.log('sendAccessRequestEmail: Email credentials not configured');
@@ -90,20 +133,16 @@ async function sendAccessRequestEmail(userEmail, userName, userPicture) {
   }
   
   const admins = await getAdmins();
-  console.log('sendAccessRequestEmail: Admin emails:', admins);
   
   if (admins.length === 0) {
     console.log('sendAccessRequestEmail: No admin emails configured in Firestore');
     return false;
   }
   
-  // Get the function URL base (for approve/deny links)
-  const baseUrl = process.env.FUNCTION_TARGET 
-    ? `https://${process.env.GCLOUD_PROJECT}.cloudfunctions.net/api`
-    : 'http://localhost:5001/anking-globe/us-central1/api';
-  
-  const approveUrl = `${baseUrl}/auth/email-action?action=approve&email=${encodeURIComponent(userEmail)}`;
-  const denyUrl = `${baseUrl}/auth/email-action?action=deny&email=${encodeURIComponent(userEmail)}`;
+  const actionUrl = (action) => `${baseUrl}/auth/email-action?` +
+    new URLSearchParams({ action, email: userEmail, token: actionToken }).toString();
+  const approveUrl = actionUrl('approve');
+  const denyUrl = actionUrl('deny');
   
   const mailOptions = {
     from: `"AnkiHub Viz" <${emailUser}>`,
@@ -115,9 +154,9 @@ async function sendAccessRequestEmail(userEmail, userName, userPicture) {
           <h1 style="margin: 0 0 24px 0; font-size: 24px;">🌍 New Access Request</h1>
           
           <div style="background: rgba(255,255,255,0.1); border-radius: 12px; padding: 20px; margin-bottom: 24px;">
-            ${userPicture ? `<img src="${userPicture}" alt="" style="width: 64px; height: 64px; border-radius: 50%; margin-bottom: 12px;">` : ''}
-            <p style="margin: 0 0 8px 0; font-size: 18px; font-weight: 600;">${userName || 'Unknown User'}</p>
-            <p style="margin: 0; color: rgba(255,255,255,0.7);">${userEmail}</p>
+            ${userPicture ? `<img src="${escapeHtml(userPicture)}" alt="" style="width: 64px; height: 64px; border-radius: 50%; margin-bottom: 12px;">` : ''}
+            <p style="margin: 0 0 8px 0; font-size: 18px; font-weight: 600;">${escapeHtml(userName || 'Unknown User')}</p>
+            <p style="margin: 0; color: rgba(255,255,255,0.7);">${escapeHtml(userEmail)}</p>
           </div>
           
           <p style="color: rgba(255,255,255,0.8); margin-bottom: 24px;">
@@ -125,10 +164,10 @@ async function sendAccessRequestEmail(userEmail, userName, userPicture) {
           </p>
           
           <div style="display: flex; gap: 12px;">
-            <a href="${approveUrl}" style="display: inline-block; background: #22c55e; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">
+            <a href="${escapeHtml(approveUrl)}" style="display: inline-block; background: #22c55e; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">
               ✓ Approve
             </a>
-            <a href="${denyUrl}" style="display: inline-block; background: #ef4444; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">
+            <a href="${escapeHtml(denyUrl)}" style="display: inline-block; background: #ef4444; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">
               ✕ Deny
             </a>
           </div>
@@ -166,8 +205,6 @@ async function sendWelcomeEmail(userEmail, userName) {
     auth: { user: emailUser, pass: emailPass }
   });
   
-  const appUrl = 'https://gauerle.github.io/anking-globe/';
-  
   const mailOptions = {
     from: `"AnkiHub Viz" <${emailUser}>`,
     to: userEmail,
@@ -178,11 +215,11 @@ async function sendWelcomeEmail(userEmail, userName) {
           <h1 style="margin: 0 0 24px 0; font-size: 24px;">🎉 You're Approved!</h1>
           
           <p style="color: rgba(255,255,255,0.9); font-size: 16px; margin-bottom: 24px;">
-            Hi ${userName || 'there'},<br><br>
+            Hi ${escapeHtml(userName || 'there')},<br><br>
             Great news! Your request to access the AnkiHub Viz admin panel has been approved.
           </p>
           
-          <a href="${appUrl}" style="display: inline-block; background: #9333ea; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">
+          <a href="${SITE_URL}" style="display: inline-block; background: #9333ea; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">
             Open AnkiHub Viz →
           </a>
           
@@ -214,7 +251,7 @@ app.post('/auth/check', async (req, res) => {
   try {
     const token = authHeader.split('Bearer ')[1];
     const decoded = await admin.auth().verifyIdToken(token);
-    const email = decoded.email?.toLowerCase();
+    const email = verifiedEmail(decoded);
     
     if (!email) return res.json({ status: 'none' });
     
@@ -234,7 +271,7 @@ app.post('/auth/check', async (req, res) => {
       isAdmin: false
     });
   } catch (error) {
-    console.error('Auth check error:', error);
+    console.error('Auth check error:', error.message);
     return res.json({ status: 'error' });
   }
 });
@@ -249,7 +286,7 @@ app.post('/auth/request', async (req, res) => {
   try {
     const token = authHeader.split('Bearer ')[1];
     const decoded = await admin.auth().verifyIdToken(token);
-    const email = decoded.email?.toLowerCase();
+    const email = verifiedEmail(decoded);
     
     if (!email) return res.status(400).json({ error: 'No email' });
     
@@ -263,25 +300,24 @@ app.post('/auth/request', async (req, res) => {
       return res.json({ status: userDoc.data().status });
     }
     
-    // Create pending request
+    // Create pending request; only the token's hash is stored because users can read their own doc
+    const actionToken = crypto.randomBytes(32).toString('hex');
     const userData = {
       email,
       username: decoded.name || email,
       picture: decoded.picture || '',
       status: 'pending',
+      actionTokenHash: hashToken(actionToken),
       requestedAt: admin.firestore.FieldValue.serverTimestamp()
     };
     
     await db.collection('users').doc(email).set(userData);
     
-    // Try to send notification email
-    console.log('Attempting to send access request email...');
-    const emailSent = await sendAccessRequestEmail(email, decoded.name, decoded.picture);
-    console.log('Email send result:', emailSent);
+    const emailSent = await sendAccessRequestEmail(apiBaseUrl(req), actionToken, email, decoded.name, decoded.picture);
     
     res.json({ status: 'pending', emailSent });
   } catch (error) {
-    console.error('Request access error:', error);
+    console.error('Request access error:', error.message);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -296,7 +332,7 @@ app.get('/users/pending', async (req, res) => {
     const decoded = await admin.auth().verifyIdToken(token);
     const admins = await getAdmins();
     
-    if (!admins.includes(decoded.email?.toLowerCase())) {
+    if (!admins.includes(verifiedEmail(decoded))) {
       return res.status(403).json({ error: 'Admin only' });
     }
     
@@ -318,7 +354,7 @@ app.get('/users/approved', async (req, res) => {
     const decoded = await admin.auth().verifyIdToken(token);
     const admins = await getAdmins();
     
-    if (!admins.includes(decoded.email?.toLowerCase())) {
+    if (!admins.includes(verifiedEmail(decoded))) {
       return res.status(403).json({ error: 'Admin only' });
     }
     
@@ -340,7 +376,7 @@ app.post('/users/:email/approve', async (req, res) => {
     const decoded = await admin.auth().verifyIdToken(token);
     const admins = await getAdmins();
     
-    if (!admins.includes(decoded.email?.toLowerCase())) {
+    if (!admins.includes(verifiedEmail(decoded))) {
       return res.status(403).json({ error: 'Admin only' });
     }
     
@@ -364,7 +400,7 @@ app.post('/users/:email/approve', async (req, res) => {
     
     res.json({ success: true });
   } catch (error) {
-    console.error('Approve error:', error);
+    console.error('Approve error:', error.message);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -379,7 +415,7 @@ app.delete('/users/:email', async (req, res) => {
     const decoded = await admin.auth().verifyIdToken(token);
     const admins = await getAdmins();
     
-    if (!admins.includes(decoded.email?.toLowerCase())) {
+    if (!admins.includes(verifiedEmail(decoded))) {
       return res.status(403).json({ error: 'Admin only' });
     }
     
@@ -407,7 +443,7 @@ app.post('/users/:email/revoke', async (req, res) => {
     const decoded = await admin.auth().verifyIdToken(token);
     const admins = await getAdmins();
     
-    if (!admins.includes(decoded.email?.toLowerCase())) {
+    if (!admins.includes(verifiedEmail(decoded))) {
       return res.status(403).json({ error: 'Admin only' });
     }
     
@@ -425,15 +461,44 @@ app.post('/users/:email/revoke', async (req, res) => {
   }
 });
 
-// Email action endpoint - handles clicks from email approve/deny buttons
-app.get('/auth/email-action', async (req, res) => {
-  const { action, email } = req.query;
+// The emailed link opens a confirmation page. Only the POST from its button
+// changes anything, so opening the link alone approves or denies nobody.
+app.get('/auth/email-action', (req, res) => {
+  const action = String(req.query.action || '');
+  const email = String(req.query.email || '');
+  const token = String(req.query.token || '');
+
+  if (!email || !token || !['approve', 'deny'].includes(action)) {
+    return res.status(400).send(generateActionPage('error', 'Invalid request parameters'));
+  }
+
+  res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AnKing Globe</title>
+</head>
+<body style="font-family: system-ui, sans-serif; color: #111827; max-width: 420px; margin: 96px auto; padding: 0 24px; text-align: center;">
+  <p style="font-size: 18px;">${action === 'approve' ? 'Approve' : 'Deny'} access for <strong>${escapeHtml(email)}</strong>?</p>
+  <form method="post">
+    <input type="hidden" name="action" value="${escapeHtml(action)}">
+    <input type="hidden" name="email" value="${escapeHtml(email)}">
+    <input type="hidden" name="token" value="${escapeHtml(token)}">
+    <button type="submit" style="margin-top: 16px; padding: 12px 28px; border: 0; border-radius: 999px; background: #111827; color: #fff; font-size: 16px; cursor: pointer;">Confirm</button>
+  </form>
+</body>
+</html>`);
+});
+
+app.post('/auth/email-action', express.urlencoded({ extended: false }), async (req, res) => {
+  const { action, email, token } = req.body || {};
   
-  if (!action || !email || !['approve', 'deny'].includes(action)) {
+  if (!action || !email || !token || !['approve', 'deny'].includes(action)) {
     return res.status(400).send(generateActionPage('error', 'Invalid request parameters'));
   }
   
-  const userEmail = decodeURIComponent(email).toLowerCase();
+  const userEmail = String(email).toLowerCase();
   
   try {
     const userDoc = await db.collection('users').doc(userEmail).get();
@@ -444,6 +509,12 @@ app.get('/auth/email-action', async (req, res) => {
     
     const userData = userDoc.data();
     
+    const expected = Buffer.from(userData.actionTokenHash || '', 'hex');
+    const given = Buffer.from(hashToken(String(token)), 'hex');
+    if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {
+      return res.status(403).send(generateActionPage('error', 'This link is no longer valid'));
+    }
+    
     if (userData.status !== 'pending') {
       return res.send(generateActionPage('info', `This request has already been ${userData.status}`));
     }
@@ -452,7 +523,8 @@ app.get('/auth/email-action', async (req, res) => {
       await db.collection('users').doc(userEmail).update({
         status: 'approved',
         approvedAt: admin.firestore.FieldValue.serverTimestamp(),
-        approvedBy: 'email-action'
+        approvedBy: 'email-action',
+        actionTokenHash: admin.firestore.FieldValue.delete()
       });
       
       // Send welcome email
@@ -464,25 +536,25 @@ app.get('/auth/email-action', async (req, res) => {
       return res.send(generateActionPage('success', `Request from ${userData.username || userEmail} has been rejected.`));
     }
   } catch (error) {
-    console.error('Email action error:', error);
+    console.error('Email action error:', error.message);
     return res.status(500).send(generateActionPage('error', 'An error occurred processing this request'));
   }
 });
 
 // Redirect to admin panel with status message
-function generateActionPage(type, message, username) {
-  const appUrl = 'https://gauerle.github.io/anking-globe/';
+function generateActionPage(type, message) {
   const params = new URLSearchParams({
     notification: type,
     message: message
   });
+  const target = `${SITE_URL}#${params.toString()}`;
   
   return `
     <!DOCTYPE html>
     <html>
     <head>
-      <meta http-equiv="refresh" content="0;url=${appUrl}#${params.toString()}">
-      <script>window.location.href = "${appUrl}#${params.toString()}";</script>
+      <meta http-equiv="refresh" content="0;url=${escapeHtml(target)}">
+      <script>window.location.href = ${JSON.stringify(target).replace(/</g, '\\u003c')};</script>
     </head>
     <body>Redirecting...</body>
     </html>
@@ -534,15 +606,9 @@ app.get('/cards', async (req, res) => {
   }
 });
 
-// Create card (authenticated)
-app.post('/cards', async (req, res) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) return res.status(401).json({ error: 'Unauthorized' });
-  
+// Create card (approved users)
+app.post('/cards', requireApproved, async (req, res) => {
   try {
-    const token = authHeader.split('Bearer ')[1];
-    await admin.auth().verifyIdToken(token);
-    
     const { name, title, university, location, lat, lng, image, starColor } = req.body;
     if (!name || !location || lat === undefined || lng === undefined) {
       return res.status(400).json({ error: 'Missing required fields' });
@@ -568,17 +634,15 @@ app.post('/cards', async (req, res) => {
   }
 });
 
-// Update card (authenticated)
-app.put('/cards/:id', async (req, res) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) return res.status(401).json({ error: 'Unauthorized' });
-  
+// Update card (approved users)
+app.put('/cards/:id', requireApproved, async (req, res) => {
   try {
-    const token = authHeader.split('Bearer ')[1];
-    await admin.auth().verifyIdToken(token);
-    
     const { id } = req.params;
     const { name, title, university, location, lat, lng, image, starColor } = req.body;
+    
+    const cardRef = db.collection('cards').doc(id);
+    const existing = await cardRef.get();
+    if (!existing.exists) return res.status(404).json({ error: 'Card not found' });
     
     const updateData = {
       name,
@@ -588,29 +652,31 @@ app.put('/cards/:id', async (req, res) => {
       lat: parseFloat(lat),
       lng: parseFloat(lng),
       image: image || '',
-      starColor: starColor || '#9333ea',
       updatedAt: admin.firestore.FieldValue.serverTimestamp()
     };
+    if (starColor) updateData.starColor = starColor;
     
-    await db.collection('cards').doc(id).update(updateData);
-    res.json({ id, ...updateData });
+    await cardRef.update(updateData);
+    res.json({ id, ...existing.data(), ...updateData });
   } catch (error) {
     console.error('Update card error:', error);
     res.status(500).json({ error: 'Failed to update card' });
   }
 });
 
-// Delete card (authenticated)
-app.delete('/cards/:id', async (req, res) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) return res.status(401).json({ error: 'Unauthorized' });
-  
+// Delete card (approved users)
+app.delete('/cards/:id', requireApproved, async (req, res) => {
   try {
-    const token = authHeader.split('Bearer ')[1];
-    await admin.auth().verifyIdToken(token);
-    
     const { id } = req.params;
-    await db.collection('cards').doc(id).delete();
+    const groups = await db.collection('groups').where('memberIds', 'array-contains', id).get();
+    
+    // shortcut: one batch caps at 500 writes, fine while groups stay small
+    const batch = db.batch();
+    groups.docs.forEach(group => batch.update(group.ref, {
+      memberIds: admin.firestore.FieldValue.arrayRemove(id)
+    }));
+    batch.delete(db.collection('cards').doc(id));
+    await batch.commit();
     res.json({ success: true });
   } catch {
     res.status(500).json({ error: 'Failed to delete card' });
@@ -631,15 +697,9 @@ app.get('/groups', async (req, res) => {
   }
 });
 
-// Create group (authenticated)
-app.post('/groups', async (req, res) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) return res.status(401).json({ error: 'Unauthorized' });
-  
+// Create group (approved users)
+app.post('/groups', requireApproved, async (req, res) => {
   try {
-    const token = authHeader.split('Bearer ')[1];
-    await admin.auth().verifyIdToken(token);
-    
     const { name, memberIds, color } = req.body;
     if (!name) {
       return res.status(400).json({ error: 'Group name required' });
@@ -660,17 +720,14 @@ app.post('/groups', async (req, res) => {
   }
 });
 
-// Update group (authenticated)
-app.put('/groups/:id', async (req, res) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) return res.status(401).json({ error: 'Unauthorized' });
-  
+// Update group (approved users)
+app.put('/groups/:id', requireApproved, async (req, res) => {
   try {
-    const token = authHeader.split('Bearer ')[1];
-    await admin.auth().verifyIdToken(token);
-    
     const { id } = req.params;
     const { name, memberIds, color } = req.body;
+    
+    const groupRef = db.collection('groups').doc(id);
+    if (!(await groupRef.get()).exists) return res.status(404).json({ error: 'Group not found' });
     
     const updateData = {
       name,
@@ -679,7 +736,7 @@ app.put('/groups/:id', async (req, res) => {
       updatedAt: admin.firestore.FieldValue.serverTimestamp()
     };
     
-    await db.collection('groups').doc(id).update(updateData);
+    await groupRef.update(updateData);
     res.json({ id, ...updateData });
   } catch (error) {
     console.error('Update group error:', error);
@@ -687,15 +744,9 @@ app.put('/groups/:id', async (req, res) => {
   }
 });
 
-// Delete group (authenticated)
-app.delete('/groups/:id', async (req, res) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) return res.status(401).json({ error: 'Unauthorized' });
-  
+// Delete group (approved users)
+app.delete('/groups/:id', requireApproved, async (req, res) => {
   try {
-    const token = authHeader.split('Bearer ')[1];
-    await admin.auth().verifyIdToken(token);
-    
     const { id } = req.params;
     await db.collection('groups').doc(id).delete();
     res.json({ success: true });
@@ -707,14 +758,8 @@ app.delete('/groups/:id', async (req, res) => {
 // ============ IMAGE STORAGE ============
 
 // Upload image
-app.post('/images/upload', async (req, res) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) return res.status(401).json({ error: 'Unauthorized' });
-  
+app.post('/images/upload', requireApproved, async (req, res) => {
   try {
-    const token = authHeader.split('Bearer ')[1];
-    await admin.auth().verifyIdToken(token);
-    
     const { filename, data } = req.body;
     if (!filename || !data) {
       return res.status(400).json({ error: 'Filename and data required' });
@@ -769,7 +814,7 @@ app.get('/health', (req, res) => {
 
 // Export the Express app as a Firebase Cloud Function (v2)
 // Include secrets so they're available at runtime
+// CORS is handled by the express middleware above
 exports.api = onRequest({ 
-  cors: true,
   secrets: [emailUserSecret, emailPassSecret]
 }, app);

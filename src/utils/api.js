@@ -5,7 +5,7 @@ const API_BASE = 'https://api-efgn5mw6aq-uc.a.run.app';
 export function getImageUrl(filename) {
   if (!filename) return '';
   if (filename.startsWith('http')) return filename;
-  return `https://storage.googleapis.com/anking-globe.appspot.com/cards/${filename}`;
+  return `https://storage.googleapis.com/anking-globe.firebasestorage.app/cards/${filename}`;
 }
 
 export async function fetchCards() {
