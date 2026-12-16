@@ -1,35 +1,13 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Config collection - server only (functions use the admin SDK)
-    match /config/{doc} {
-      allow read, write: if false;
-    }
-    
-    // Cards collection - public read, authenticated write
+    // The site reads and writes through the API, which uses the admin SDK and skips these rules.
+    // Direct access is closed, apart from reading the public cards.
     match /cards/{cardId} {
       allow read: if true;
-      allow create, update, delete: if request.auth != null 
-        && exists(/databases/$(database)/documents/users/$(request.auth.token.email))
-        && get(/databases/$(database)/documents/users/$(request.auth.token.email)).data.status == 'approved';
+      allow write: if false;
     }
-    
-    // Users collection - admins can read all, users can read own
-    match /users/{email} {
-      allow read: if request.auth != null && (
-        request.auth.token.email == email ||
-        isAdmin(request.auth.token.email)
-      );
-      allow create: if request.auth != null && request.auth.token.email == email
-        && request.resource.data.status == 'pending'
-        && !('actionTokenHash' in request.resource.data);
-      allow update, delete: if request.auth != null && isAdmin(request.auth.token.email);
-    }
-    
-    // Helper function to check if user is admin
-    function isAdmin(email) {
-      return exists(/databases/$(database)/documents/config/settings) 
-        && email in get(/databases/$(database)/documents/config/settings).data.adminEmails;
-    }
+
+    // config, users and groups have no rule, so they are closed
   }
 }

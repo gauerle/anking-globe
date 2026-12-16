@@ -1,10 +1,10 @@
-import React, { useState, useEffect, useCallback, useMemo, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
 import Globe from './components/Globe';
 import Panel from './components/Panel';
 import MemberCard from './components/MemberCard';
 import { useCards } from './hooks/useCards';
 import { useGroups } from './hooks/useGroups';
-import { countryOf, centroid } from './utils/stats';
+import { countryOf, centroid, teamLabel } from './utils/stats';
 
 // The admin page pulls in Firebase, so it loads only when opened
 const AdminPage = lazy(() =>
@@ -15,19 +15,38 @@ const AdminPage = lazy(() =>
   })
 );
 
+
 const params = new URLSearchParams(window.location.search);
 const IS_EMBED = params.get('embed') === 'true';
 const EMBED_GROUP = params.get('group') || 'all';
+const THEME_KEY = 'anking-globe-theme';
+
+// Storage can be blocked inside an embed, so the saved theme is optional
+function savedTheme() {
+  try {
+    return localStorage.getItem(THEME_KEY);
+  } catch {
+    return null;
+  }
+}
+
+const TOUCH = window.matchMedia('(pointer: coarse)').matches;
+
 const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const BASE = import.meta.env.BASE_URL;
 
-// Reads a one-time notice from the URL, e.g. #notification=success&message=Saved
+// The sentence shown for each kind of notice. Text from the URL itself is never shown.
+const NOTICES = {
+  success: 'Request handled.',
+  info: 'This request was already handled.',
+  error: 'That link did not work.',
+};
+
+// Reads a one-time notice from the URL, e.g. #notification=success
 function readNotice() {
   const source = window.location.hash.length > 1 ? window.location.hash.slice(1) : window.location.search;
-  const query = new URLSearchParams(source);
-  const type = query.get('notification');
-  const message = query.get('message');
-  return type && message ? { type, message } : null;
+  const type = new URLSearchParams(source).get('notification');
+  return NOTICES[type] ? { type, message: NOTICES[type] } : null;
 }
 
 // On phones the panel covers the globe once scrolled, so bring the globe back into view
@@ -49,6 +68,29 @@ function App() {
   const [autoRotate, setAutoRotate] = useState(!REDUCED_MOTION);
   const [focus, setFocus] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [theme, setTheme] = useState(() =>
+    (params.get('theme') || savedTheme()) === 'dark' ? 'dark' : 'light'
+  );
+
+  // The admin page keeps the light look
+  useEffect(() => {
+    document.documentElement.dataset.theme = page === 'admin' ? 'light' : theme;
+  }, [theme, page]);
+
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    const root = document.documentElement;
+    root.classList.add('theming');
+    setTimeout(() => root.classList.remove('theming'), 400);
+    setTheme(next);
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch {
+      // The choice lasts for this visit only
+    }
+  };
+
 
   // Teams with their live member counts; ids of deleted members are ignored
   const teams = useMemo(() => {
@@ -67,6 +109,7 @@ function App() {
     return cards.filter(card => ids.has(card.id));
   }, [cards, team]);
 
+  const countryCount = useMemo(() => new Set(members.map(countryOf).filter(Boolean)).size, [members]);
   const selected = members.find(member => member.id === selectedId) || null;
 
   // Choosing a team (or embedding one) turns the globe to where that team is.
@@ -110,11 +153,24 @@ function App() {
 
   useEffect(() => {
     const onKey = event => {
-      if (event.key === 'Escape') setSelectedId(null);
+      if (event.key !== 'Escape') return;
+      // In the search field, Escape first clears what was typed
+      if (event.target.matches?.('input[type=search]') && event.target.value) return;
+      // Escape closes the member card first, then the team panel
+      if (selectedId) setSelectedId(null);
+      else setPanelOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [selectedId]);
+
+  // Keyboard focus follows the panel as it opens and closes
+  const panelWasOpen = useRef(false);
+  useEffect(() => {
+    if (panelOpen) document.querySelector('.panel-head button')?.focus({ preventScroll: true });
+    else if (panelWasOpen.current) document.querySelector('.caption button')?.focus({ preventScroll: true });
+    panelWasOpen.current = panelOpen;
+  }, [panelOpen]);
 
   useEffect(() => {
     let timer;
@@ -149,7 +205,7 @@ function App() {
   }
 
   return (
-    <div className={`app ${IS_EMBED ? 'embed' : ''}`}>
+    <div className={`app ${IS_EMBED ? 'embed' : ''} ${panelOpen ? 'panel-open' : ''}`}>
       {!IS_EMBED && (
         <Panel
           members={members}
@@ -167,10 +223,33 @@ function App() {
           error={error}
           onRetry={refetch}
           onManage={() => setPage('admin')}
+          onClose={() => setPanelOpen(false)}
         />
       )}
 
       <main className="stage">
+        {!IS_EMBED && (
+          <header className="topbar">
+            <img className="brand" src={`${BASE}anking-logo.svg`} alt="AnKing" />
+            <div className="topbar-actions">
+              <button
+                className="round-button"
+                onClick={toggleTheme}
+                aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  {theme === 'dark' ? (
+                    <path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z" />
+                  ) : (
+                    <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z" />
+                  )}
+                </svg>
+              </button>
+            </div>
+          </header>
+        )}
+
         <div className="stage-controls">
           <button
             className="round-button"
@@ -179,11 +258,40 @@ function App() {
             aria-label="Rotate the globe"
             title={autoRotate ? 'Pause rotation' : 'Rotate the globe'}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               {autoRotate ? <path d="M6 4h4v16H6zM14 4h4v16h-4z" /> : <path d="M7 4v16l13-8z" />}
             </svg>
           </button>
         </div>
+
+        {!IS_EMBED && (
+          <div className="caption">
+            <h1>The AnKing team</h1>
+            {error ? (
+              <p role="alert">The team did not load.</p>
+            ) : (
+              <p>
+                {loading ? (
+                  'Loading the team'
+                ) : (
+                  <>
+                    {team ? `${members.length} of ${cards.length} members` : `${members.length} maintainers and illustrators`}{' '}
+                    <span className="nowrap">in {countryCount} {countryCount === 1 ? 'country' : 'countries'}</span>
+                  </>
+                )}
+              </p>
+            )}
+            {error ? (
+              <button className="pill-button solid" onClick={refetch}>
+                Try again
+              </button>
+            ) : (
+              <button className="pill-button gold" onClick={() => setPanelOpen(true)}>
+                See the team
+              </button>
+            )}
+          </div>
+        )}
 
         <Globe
           members={members}
@@ -191,19 +299,24 @@ function App() {
           onSelect={selectMember}
           autoRotate={autoRotate}
           focus={focus}
+          country={country}
+          theme={theme}
+          embed={IS_EMBED}
         >
           {selected && <MemberCard key={selected.id} member={selected} onClose={() => setSelectedId(null)} />}
         </Globe>
-
         {IS_EMBED && (
           <p className="embed-caption">
             <img src={`${BASE}anking-icon.svg`} alt="AnKing" />
-            {team ? team.name : 'AnKing team'} · {members.length}
+            {team ? teamLabel(team.name) : 'AnKing team'} · {members.length}
           </p>
         )}
 
-        {!IS_EMBED && <p className="hint">Drag to turn the globe. Scroll to zoom.</p>}
-
+        {!IS_EMBED && (
+          <p className="hint">
+            {TOUCH ? 'Drag to turn. Tap a photo to see who it is.' : 'Drag to turn. Click a photo to see who it is.'}
+          </p>
+        )}
       </main>
 
       {notice && (

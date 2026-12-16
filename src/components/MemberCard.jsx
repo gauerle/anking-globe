@@ -15,6 +15,7 @@ export function Avatar({ member, size = '' }) {
           alt=""
           loading="lazy"
           decoding="async"
+          draggable={false}
           className={status}
           onLoad={() => setStatus('loaded')}
           onError={() => setStatus('failed')}

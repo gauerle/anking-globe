@@ -27,8 +27,13 @@ const allowedOrigins = [
 
 // req.protocol reads X-Forwarded-Proto from the Google front end
 app.set('trust proxy', true);
+app.disable('x-powered-by');
 app.use(cors({ origin: allowedOrigins, credentials: true }));
-app.use(express.json({ limit: '10mb' }));
+
+// Only the photo upload needs a large body
+const smallBody = express.json({ limit: '100kb' });
+const photoBody = express.json({ limit: '10mb' });
+app.use((req, res, next) => (req.path === '/images/upload' ? photoBody : smallBody)(req, res, next));
 
 // ============ HELPER FUNCTIONS ============
 
@@ -86,6 +91,7 @@ async function requireApproved(req, res, next) {
   if (!email) return res.status(403).json({ error: 'Forbidden' });
 
   try {
+    req.email = email;
     const admins = await getAdmins();
     if (admins.includes(email)) return next();
 
@@ -96,6 +102,52 @@ async function requireApproved(req, res, next) {
   } catch (error) {
     console.error('Auth middleware error:', error.message);
     return res.status(500).json({ error: 'Server error' });
+  }
+}
+
+const isText = (value, max) => typeof value === 'string' && value.length <= max;
+
+// A card's fields in their stored form, or null when any of them is malformed.
+// A photo is a file in the bucket's cards folder, given as its name or its full address.
+function cleanCard(body = {}) {
+  const { name, location } = body;
+  const title = body.title || '';
+  const university = body.university || '';
+  const image = body.image || '';
+  const lat = parseFloat(body.lat);
+  const lng = parseFloat(body.lng);
+  const photos = `https://storage.googleapis.com/${storage.bucket().name}/cards/`;
+
+  if (!isText(name, 120) || !name.trim() || !isText(location, 200) || !location.trim()) return null;
+  if (!isText(title, 120) || !isText(university, 200)) return null;
+  if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) return null;
+  if (!isText(image, 300) || (image && !image.startsWith(photos) && !/^[\w.-]+$/.test(image))) return null;
+  return { name: name.trim(), title, university, location, lat, lng, image };
+}
+
+function cleanGroup(body = {}) {
+  const { name } = body;
+  const memberIds = body.memberIds || [];
+  const color = body.color || '#9333ea';
+
+  if (!isText(name, 120) || !name.trim() || !/^#[0-9a-f]{6}$/i.test(color)) return null;
+  if (!Array.isArray(memberIds) || memberIds.length > 500 || !memberIds.every(id => isText(id, 40))) return null;
+  return { name: name.trim(), memberIds, color };
+}
+
+// Removes a photo from the bucket once no card shows it
+async function deletePhotoIfUnused(image) {
+  try {
+    if (!image) return;
+    const bucket = storage.bucket();
+    const path = image.startsWith('http') ? image.split(`/${bucket.name}/`)[1] : `cards/${image}`;
+    if (!path || !path.startsWith('cards/') || path.includes('..')) return;
+
+    const url = `https://storage.googleapis.com/${bucket.name}/${path}`;
+    const inUse = await db.collection('cards').where('image', 'in', [url, path.slice('cards/'.length)]).limit(1).get();
+    if (inUse.empty) await bucket.file(path).delete({ ignoreNotFound: true });
+  } catch (error) {
+    console.error('Photo cleanup error:', error.message);
   }
 }
 
@@ -504,7 +556,7 @@ app.post('/auth/email-action', express.urlencoded({ extended: false }), async (r
     const userDoc = await db.collection('users').doc(userEmail).get();
     
     if (!userDoc.exists) {
-      return res.send(generateActionPage('error', 'User not found or already processed'));
+      return res.status(403).send(generateActionPage('error', 'This link is no longer valid'));
     }
     
     const userData = userDoc.data();
@@ -512,6 +564,12 @@ app.post('/auth/email-action', express.urlencoded({ extended: false }), async (r
     const expected = Buffer.from(userData.actionTokenHash || '', 'hex');
     const given = Buffer.from(hashToken(String(token)), 'hex');
     if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {
+      return res.status(403).send(generateActionPage('error', 'This link is no longer valid'));
+    }
+
+    // Emailed links stop working after a week; admins can still decide on the admin page
+    const requestedAt = userData.requestedAt?.toMillis?.();
+    if (requestedAt && Date.now() - requestedAt > 7 * 24 * 60 * 60 * 1000) {
       return res.status(403).send(generateActionPage('error', 'This link is no longer valid'));
     }
     
@@ -563,9 +621,9 @@ function generateActionPage(type, message) {
 
 // ============ GEOCODING ============
 
-app.get('/geocode', async (req, res) => {
+app.get('/geocode', requireApproved, async (req, res) => {
   const { q } = req.query;
-  if (!q) return res.status(400).json({ error: 'Query required' });
+  if (typeof q !== 'string' || !q || q.length > 200) return res.status(400).json({ error: 'Query required' });
   
   try {
     const fetch = (await import('node-fetch')).default;
@@ -609,24 +667,13 @@ app.get('/cards', async (req, res) => {
 // Create card (approved users)
 app.post('/cards', requireApproved, async (req, res) => {
   try {
-    const { name, title, university, location, lat, lng, image, starColor } = req.body;
-    if (!name || !location || lat === undefined || lng === undefined) {
-      return res.status(400).json({ error: 'Missing required fields' });
-    }
+    const card = cleanCard(req.body);
+    if (!card) return res.status(400).json({ error: 'Missing or invalid fields' });
     
-    const cardData = {
-      name,
-      title: title || '',
-      university: university || '',
-      location,
-      lat: parseFloat(lat),
-      lng: parseFloat(lng),
-      image: image || '',
-      starColor: starColor || '#9333ea',
-      createdAt: admin.firestore.FieldValue.serverTimestamp()
-    };
+    const cardData = { ...card, createdAt: admin.firestore.FieldValue.serverTimestamp() };
     
     const docRef = await db.collection('cards').add(cardData);
+    console.log('Card created:', docRef.id, 'by', req.email);
     res.json({ id: docRef.id, ...cardData });
   } catch (error) {
     console.error('Create card error:', error);
@@ -638,25 +685,18 @@ app.post('/cards', requireApproved, async (req, res) => {
 app.put('/cards/:id', requireApproved, async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, title, university, location, lat, lng, image, starColor } = req.body;
+    const card = cleanCard(req.body);
+    if (!card) return res.status(400).json({ error: 'Missing or invalid fields' });
     
     const cardRef = db.collection('cards').doc(id);
     const existing = await cardRef.get();
     if (!existing.exists) return res.status(404).json({ error: 'Card not found' });
     
-    const updateData = {
-      name,
-      title: title || '',
-      university: university || '',
-      location,
-      lat: parseFloat(lat),
-      lng: parseFloat(lng),
-      image: image || '',
-      updatedAt: admin.firestore.FieldValue.serverTimestamp()
-    };
-    if (starColor) updateData.starColor = starColor;
+    const updateData = { ...card, updatedAt: admin.firestore.FieldValue.serverTimestamp() };
     
     await cardRef.update(updateData);
+    console.log('Card updated:', id, 'by', req.email);
+    if (existing.data().image !== card.image) await deletePhotoIfUnused(existing.data().image);
     res.json({ id, ...existing.data(), ...updateData });
   } catch (error) {
     console.error('Update card error:', error);
@@ -668,6 +708,8 @@ app.put('/cards/:id', requireApproved, async (req, res) => {
 app.delete('/cards/:id', requireApproved, async (req, res) => {
   try {
     const { id } = req.params;
+    const cardRef = db.collection('cards').doc(id);
+    const existing = await cardRef.get();
     const groups = await db.collection('groups').where('memberIds', 'array-contains', id).get();
     
     // shortcut: one batch caps at 500 writes, fine while groups stay small
@@ -675,8 +717,10 @@ app.delete('/cards/:id', requireApproved, async (req, res) => {
     groups.docs.forEach(group => batch.update(group.ref, {
       memberIds: admin.firestore.FieldValue.arrayRemove(id)
     }));
-    batch.delete(db.collection('cards').doc(id));
+    batch.delete(cardRef);
     await batch.commit();
+    console.log('Card deleted:', id, 'by', req.email);
+    await deletePhotoIfUnused(existing.data()?.image);
     res.json({ success: true });
   } catch {
     res.status(500).json({ error: 'Failed to delete card' });
@@ -700,19 +744,13 @@ app.get('/groups', async (req, res) => {
 // Create group (approved users)
 app.post('/groups', requireApproved, async (req, res) => {
   try {
-    const { name, memberIds, color } = req.body;
-    if (!name) {
-      return res.status(400).json({ error: 'Group name required' });
-    }
+    const group = cleanGroup(req.body);
+    if (!group) return res.status(400).json({ error: 'Missing or invalid fields' });
     
-    const groupData = {
-      name,
-      memberIds: memberIds || [],
-      color: color || '#9333ea',
-      createdAt: admin.firestore.FieldValue.serverTimestamp()
-    };
+    const groupData = { ...group, createdAt: admin.firestore.FieldValue.serverTimestamp() };
     
     const docRef = await db.collection('groups').add(groupData);
+    console.log('Group created:', docRef.id, 'by', req.email);
     res.json({ id: docRef.id, ...groupData });
   } catch (error) {
     console.error('Create group error:', error);
@@ -724,19 +762,16 @@ app.post('/groups', requireApproved, async (req, res) => {
 app.put('/groups/:id', requireApproved, async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, memberIds, color } = req.body;
+    const group = cleanGroup(req.body);
+    if (!group) return res.status(400).json({ error: 'Missing or invalid fields' });
     
     const groupRef = db.collection('groups').doc(id);
     if (!(await groupRef.get()).exists) return res.status(404).json({ error: 'Group not found' });
     
-    const updateData = {
-      name,
-      memberIds: memberIds || [],
-      color: color || '#9333ea',
-      updatedAt: admin.firestore.FieldValue.serverTimestamp()
-    };
+    const updateData = { ...group, updatedAt: admin.firestore.FieldValue.serverTimestamp() };
     
     await groupRef.update(updateData);
+    console.log('Group updated:', id, 'by', req.email);
     res.json({ id, ...updateData });
   } catch (error) {
     console.error('Update group error:', error);
@@ -749,6 +784,7 @@ app.delete('/groups/:id', requireApproved, async (req, res) => {
   try {
     const { id } = req.params;
     await db.collection('groups').doc(id).delete();
+    console.log('Group deleted:', id, 'by', req.email);
     res.json({ success: true });
   } catch {
     res.status(500).json({ error: 'Failed to delete group' });
@@ -761,7 +797,7 @@ app.delete('/groups/:id', requireApproved, async (req, res) => {
 app.post('/images/upload', requireApproved, async (req, res) => {
   try {
     const { filename, data } = req.body;
-    if (!filename || !data) {
+    if (typeof filename !== 'string' || typeof data !== 'string' || !filename || !data) {
       return res.status(400).json({ error: 'Filename and data required' });
     }
     
@@ -769,10 +805,13 @@ app.post('/images/upload', requireApproved, async (req, res) => {
     const base64Data = data.replace(/^data:image\/\w+;base64,/, '');
     const buffer = Buffer.from(base64Data, 'base64');
     
-    // Determine content type
-    const ext = filename.split('.').pop().toLowerCase();
-    const contentTypes = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
-    const contentType = contentTypes[ext] || 'image/png';
+    // The file's first bytes decide its type, not its name
+    const head = buffer.subarray(0, 12);
+    const contentType = head.subarray(0, 4).toString('hex') === '89504e47' ? 'image/png'
+      : head.subarray(0, 3).toString('hex') === 'ffd8ff' ? 'image/jpeg'
+      : head.subarray(0, 4).toString('latin1') === 'RIFF' && head.subarray(8, 12).toString('latin1') === 'WEBP' ? 'image/webp'
+      : null;
+    if (!contentType) return res.status(400).json({ error: 'Only PNG, JPEG or WebP images' });
     
     // Generate unique filename
     const uniqueFilename = `cards/${Date.now()}_${filename.replace(/[^a-zA-Z0-9._-]/g, '')}`;
@@ -795,8 +834,8 @@ app.post('/images/upload', requireApproved, async (req, res) => {
   }
 });
 
-// List images
-app.get('/images', async (req, res) => {
+// List images (approved users)
+app.get('/images', requireApproved, async (req, res) => {
   try {
     const bucket = storage.bucket();
     const [files] = await bucket.getFiles({ prefix: 'cards/' });
@@ -815,6 +854,11 @@ app.get('/health', (req, res) => {
 // Export the Express app as a Firebase Cloud Function (v2)
 // Include secrets so they're available at runtime
 // CORS is handled by the express middleware above
+app.use((err, req, res, next) => {
+  res.status(err.status || 500).json({ error: err.status === 413 ? 'Request too large' : 'Bad request' });
+});
+
 exports.api = onRequest({ 
-  secrets: [emailUserSecret, emailPassSecret]
+  secrets: [emailUserSecret, emailPassSecret],
+  maxInstances: 10
 }, app);

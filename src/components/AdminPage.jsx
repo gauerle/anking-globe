@@ -1,8 +1,10 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { auth, signInWithGoogle, signOutUser, getCurrentToken } from '../config/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { API_BASE, getImageUrl } from '../utils/api';
 import '../styles/admin.css';
+
+const Poster = lazy(() => import('./Poster'));
 
 function parseLocation(address) {
   if (!address) return '';
@@ -246,7 +248,7 @@ function AdminPage({ onBack }) {
     if (!query || query.length < 3) { setGeocodeResults([]); return; }
     setGeocoding(true);
     try {
-      const res = await fetch(`${API_BASE}/geocode?q=${encodeURIComponent(query)}`);
+      const res = await fetch(`${API_BASE}/geocode?q=${encodeURIComponent(query)}`, { headers: await getAuthHeader() });
       const data = await res.json();
       setGeocodeResults(data.slice(0, 5));
     } catch {
@@ -458,6 +460,12 @@ function AdminPage({ onBack }) {
     }
   };
 
+  // Export image: null while closed, else 'all' or a group id
+  const [exportTeam, setExportTeam] = useState(null);
+  const closeExport = useCallback(() => setExportTeam(null), []);
+  const exportGroup = groups.find(g => g.id === exportTeam);
+  const exportMembers = exportGroup ? cards.filter(card => exportGroup.memberIds?.includes(card.id)) : cards;
+
   // Embed code generation
   const [embedGroup, setEmbedGroup] = useState('all');
   
@@ -554,6 +562,10 @@ function AdminPage({ onBack }) {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
             Embed
           </button>
+          <button className="embed-btn" onClick={() => setExportTeam('all')} disabled={cards.length === 0}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
+            Export image
+          </button>
           <button className="logout-btn" onClick={handleSignOut}>Sign Out</button>
         </div>
       </div>
@@ -567,6 +579,21 @@ function AdminPage({ onBack }) {
             <ul>{approvedUsers.map(u => <li key={u.email}><div className="user-info">{u.picture && <img src={u.picture} alt="" className="list-avatar"/>}<div><span className="user-name">{u.username || 'Unknown'}</span><span className="user-email">{u.email}</span></div></div><button className="revoke" onClick={() => revokeUser(u.email)}>Revoke</button></li>)}</ul>
           </div>
         </div>
+      )}
+
+      {exportTeam && (
+        <Suspense fallback={null}>
+          <Poster
+            key={exportTeam}
+            members={exportMembers}
+            teamName={exportGroup?.name}
+            teams={groups}
+            teamId={exportTeam}
+            onTeam={setExportTeam}
+            theme="light"
+            onClose={closeExport}
+          />
+        </Suspense>
       )}
 
       {showEmbedModal && (

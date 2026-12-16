@@ -1,14 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { Avatar } from './MemberCard';
-import { countryOf, stageOf, tally, STAGES } from '../utils/stats';
+import { countryOf, stageOf, tally, STAGES, teamLabel } from '../utils/stats';
 
 const TOP_COUNTRIES = 5;
 
 const STAGE_COLORS = {
   Students: 'var(--blue)',
-  Residents: 'var(--navy)',
+  Residents: 'var(--ink)',
   Graduates: 'var(--gold)',
-  Other: 'var(--muted-bar)',
+  Other: 'var(--slate)',
 };
 
 function Panel({
@@ -27,6 +27,7 @@ function Panel({
   error,
   onRetry,
   onManage,
+  onClose,
 }) {
   const countries = useMemo(() => tally(members, countryOf), [members]);
   const stages = useMemo(() => {
@@ -56,14 +57,16 @@ function Panel({
   return (
     <aside className="panel">
       <div className="panel-scroll">
-        <img className="brand" src={`${import.meta.env.BASE_URL}anking-logo.svg`} alt="AnKing" />
-
         <header className="intro">
-          <h1>The people behind your deck</h1>
-          <p>
-            Maintainers and illustrators keep the AnKing decks up to date. Pick a name or a country
-            to find them on the globe.
-          </p>
+          <div className="panel-head">
+            <h1>The AnKing team</h1>
+            <button className="round-button" onClick={onClose} aria-label="Close the team panel" title="Close">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+          <p>Pick a name or a country to find them on the globe.</p>
         </header>
 
         {error && (
@@ -112,7 +115,7 @@ function Panel({
                       aria-pressed={teamId === group.id}
                       onClick={() => onTeam(group.id)}
                     >
-                      {group.name}
+                      {teamLabel(group.name)}
                       <span className="chip-count">{group.count}</span>
                     </button>
                   ))}
@@ -216,7 +219,6 @@ function Panel({
       </div>
 
       <footer className="panel-footer">
-        <span>Study less. Remember more.</span>
         <button className="text-button" onClick={onManage}>
           Manage members
         </button>

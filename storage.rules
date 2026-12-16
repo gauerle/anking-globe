@@ -3,7 +3,8 @@ service firebase.storage {
   match /b/{bucket}/o {
     // Card images are public to read
     match /cards/{filename} {
-      allow read: if true;
+      // One file at a time: the folder cannot be listed
+      allow get: if true;
       // Uploads go through the API, which checks approval
       allow write: if false;
     }

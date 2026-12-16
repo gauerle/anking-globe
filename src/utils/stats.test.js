@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { countryOf, stageOf, tally, centroid, initials } from './stats.js';
+import { countryOf, stageOf, tally, centroid, initials, teamLabel } from './stats.js';
 
 test('countryOf takes the last part of the location', () => {
   assert.equal(countryOf({ location: 'Houston, Texas, United States' }), 'United States');
@@ -45,4 +45,11 @@ test('initials', () => {
   assert.equal(initials('Mujeeb Mohammed'), 'MM');
   assert.equal(initials('Cher'), 'C');
   assert.equal(initials(''), '?');
+});
+
+test('teamLabel drops a year at the end of a team name', () => {
+  assert.equal(teamLabel('AnKing Illustrators - 2026'), 'AnKing Illustrators');
+  assert.equal(teamLabel('AnKing Step Deck Maintainers \u2022 2026 Team'), 'AnKing Step Deck Maintainers');
+  assert.equal(teamLabel('ABIM Deck'), 'ABIM Deck');
+  assert.equal(teamLabel('2026 Team'), '2026 Team');
 });

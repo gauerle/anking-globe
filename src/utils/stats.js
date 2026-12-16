@@ -7,6 +7,12 @@ export function countryOf(member) {
   return COUNTRY_ALIASES[last] || last;
 }
 
+// "Phoenix, Arizona, United States" -> "Arizona"
+export function stateOf(member) {
+  if (countryOf(member) !== 'United States') return null;
+  return member.location.split(',').at(-2)?.trim() || null;
+}
+
 export const STAGES = ['Students', 'Residents', 'Graduates', 'Other'];
 
 // Titles are free text ("MS-2", "Internal Medicine PGY-1", "MD '26")
@@ -48,4 +54,9 @@ export function initials(name) {
   if (words.length === 0) return '?';
   const last = words.length > 1 ? words[words.length - 1][0] : '';
   return (words[0][0] + last).toUpperCase();
+}
+
+// A team's name without a year at its end ("... - 2026", "... \u2022 2026 Team"), so labels stay evergreen
+export function teamLabel(name = '') {
+  return name.replace(/\s*[-\u2013\u2014\u2022\u00B7|,:]?\s*\(?20\d{2}\)?(\s+team)?\s*$/i, '') || name;
 }

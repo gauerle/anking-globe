@@ -23,7 +23,13 @@
         }
       })();
     </script>
-  </head>
+    <script>
+    try {
+      var saved = new URLSearchParams(location.search).get('theme') || localStorage.getItem('anking-globe-theme');
+      if (saved === 'dark') document.documentElement.dataset.theme = 'dark';
+    } catch (e) {}
+  </script>
+</head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
