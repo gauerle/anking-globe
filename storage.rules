@@ -1,12 +1,12 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Card images - public read, authenticated write
+    // Card images are public to read
     match /cards/{filename} {
-      allow read: if true;
-      allow write: if request.auth != null
-        && request.resource.size < 5 * 1024 * 1024  // Max 5MB
-        && request.resource.contentType.matches('image/.*');
+      // One file at a time: the folder cannot be listed
+      allow get: if true;
+      // Uploads go through the API, which checks approval
+      allow write: if false;
     }
   }
 }

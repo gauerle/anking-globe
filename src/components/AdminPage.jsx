@@ -1,7 +1,10 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { auth, signInWithGoogle, signOutUser, getCurrentToken } from '../config/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { API_BASE, getImageUrl } from '../utils/api';
+import '../styles/admin.css';
+
+const Poster = lazy(() => import('./Poster'));
 
 function parseLocation(address) {
   if (!address) return '';
@@ -16,11 +19,32 @@ function parseLocation(address) {
   return fullParts.length <= 3 ? address : fullParts.slice(-3).join(', ');
 }
 
+// fetch that rejects on an error status, so a failed request reaches the caller's catch
+async function okFetch(url, options) {
+  const res = await fetch(url, options);
+  if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+  return res;
+}
+
+// Photos show at 72px at most, so shrink them before upload
+async function shrinkImage(file, maxSide = 640) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL('image/jpeg', 0.85);
+}
+
 function AdminPage({ onBack }) {
   const [authStatus, setAuthStatus] = useState('checking');
   const [isAdmin, setIsAdmin] = useState(false);
   const [currentUser, setCurrentUser] = useState(null);
-  const [token, setToken] = useState(null);
   
   // Tab state
   const [activeTab, setActiveTab] = useState('members'); // 'members' or 'groups'
@@ -33,6 +57,7 @@ function AdminPage({ onBack }) {
   const [formData, setFormData] = useState({ name: '', title: '', university: '', location: '', lat: '', lng: '', image: '' });
   const [geocodeResults, setGeocodeResults] = useState([]);
   const [geocoding, setGeocoding] = useState(false);
+  const [geocodeField, setGeocodeField] = useState(null);
   const [availableImages, setAvailableImages] = useState([]);
   
   const [pendingUsers, setPendingUsers] = useState([]);
@@ -50,21 +75,20 @@ function AdminPage({ onBack }) {
   const [groupsLoading, setGroupsLoading] = useState(false);
   
   const fileInputRef = useRef(null);
+  const signingInRef = useRef(false);
 
   // Listen for Firebase auth state changes
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (user) {
-        const idToken = await user.getIdToken();
-        setToken(idToken);
         setCurrentUser({
           email: user.email,
           username: user.displayName || user.email,
           picture: user.photoURL || ''
         });
-        checkAuthStatus(idToken);
+        // handleSignIn runs its own check, then request
+        if (!signingInRef.current) checkAuthStatus();
       } else {
-        setToken(null);
         setCurrentUser(null);
         setAuthStatus('none');
       }
@@ -73,16 +97,23 @@ function AdminPage({ onBack }) {
     return () => unsubscribe();
   }, []);
 
-  const checkAuthStatus = async (idToken) => {
+  const getAuthHeader = async () => {
+    const idToken = await getCurrentToken();
+    return idToken ? { 'Authorization': `Bearer ${idToken}` } : {};
+  };
+
+  const postAuth = async (path) => {
+    const res = await fetch(`${API_BASE}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(await getAuthHeader()) }
+    });
+    return res.json();
+  };
+
+  const checkAuthStatus = async (requestIfNew = false) => {
     try {
-      const res = await fetch(`${API_BASE}/auth/check`, {
-        method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${idToken}`
-        }
-      });
-      const data = await res.json();
+      let data = await postAuth('/auth/check');
+      if (requestIfNew && data.status === 'none') data = await postAuth('/auth/request');
       if (data.error) {
         setAuthStatus('none');
         return;
@@ -100,36 +131,21 @@ function AdminPage({ onBack }) {
     }
   };
 
-  const getAuthHeader = () => token ? { 'Authorization': `Bearer ${token}` } : {};
-
   const handleSignIn = async () => {
+    signingInRef.current = true;
     try {
       await signInWithGoogle();
-      const idToken = await getCurrentToken();
-      if (idToken) {
-        setToken(idToken);
-        const res = await fetch(`${API_BASE}/auth/request`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` }
-        });
-        const data = await res.json();
-        setAuthStatus(data.status);
-        setIsAdmin(data.isAdmin || false);
-        if (data.status === 'approved' || data.isAdmin) {
-          loadCards();
-          loadImages();
-          loadGroups();
-        }
-      }
+      await checkAuthStatus(true);
     } catch (err) {
       console.error('Sign in error:', err);
+    } finally {
+      signingInRef.current = false;
     }
   };
 
   const handleSignOut = async () => {
     try {
       await signOutUser();
-      setToken(null);
       setCurrentUser(null);
       setAuthStatus('none');
     } catch (err) {
@@ -149,7 +165,7 @@ function AdminPage({ onBack }) {
 
   const loadImages = async () => {
     try {
-      const res = await fetch(`${API_BASE}/images`, { headers: getAuthHeader() });
+      const res = await fetch(`${API_BASE}/images`, { headers: await getAuthHeader() });
       const data = await res.json();
       setAvailableImages(data);
     } catch (err) {
@@ -171,8 +187,8 @@ function AdminPage({ onBack }) {
     if (!isAdmin) return;
     try {
       const [pendingRes, approvedRes] = await Promise.all([
-        fetch(`${API_BASE}/users/pending`, { headers: getAuthHeader() }),
-        fetch(`${API_BASE}/users/approved`, { headers: getAuthHeader() })
+        fetch(`${API_BASE}/users/pending`, { headers: await getAuthHeader() }),
+        fetch(`${API_BASE}/users/approved`, { headers: await getAuthHeader() })
       ]);
       setPendingUsers(await pendingRes.json());
       setApprovedUsers(await approvedRes.json());
@@ -181,11 +197,15 @@ function AdminPage({ onBack }) {
     }
   };
 
+  useEffect(() => {
+    if (isAdmin) loadPendingUsers();
+  }, [isAdmin]);
+
   const approveUser = async (email) => {
     try {
       const res = await fetch(`${API_BASE}/users/${encodeURIComponent(email)}/approve`, {
         method: 'POST',
-        headers: getAuthHeader()
+        headers: await getAuthHeader()
       });
       if (res.ok) {
         setNotification({ type: 'success', message: `Approved ${email}` });
@@ -199,9 +219,9 @@ function AdminPage({ onBack }) {
 
   const denyUser = async (email) => {
     try {
-      await fetch(`${API_BASE}/users/${encodeURIComponent(email)}`, {
+      await okFetch(`${API_BASE}/users/${encodeURIComponent(email)}`, {
         method: 'DELETE',
-        headers: getAuthHeader()
+        headers: await getAuthHeader()
       });
       setNotification({ type: 'success', message: `Denied ${email}` });
       setTimeout(() => setNotification(null), 3000);
@@ -214,9 +234,9 @@ function AdminPage({ onBack }) {
   const revokeUser = async (email) => {
     if (!confirm(`Revoke access for ${email}?`)) return;
     try {
-      await fetch(`${API_BASE}/users/${encodeURIComponent(email)}/revoke`, {
+      await okFetch(`${API_BASE}/users/${encodeURIComponent(email)}/revoke`, {
         method: 'POST',
-        headers: getAuthHeader()
+        headers: await getAuthHeader()
       });
       loadPendingUsers();
     } catch (err) {
@@ -228,7 +248,7 @@ function AdminPage({ onBack }) {
     if (!query || query.length < 3) { setGeocodeResults([]); return; }
     setGeocoding(true);
     try {
-      const res = await fetch(`${API_BASE}/geocode?q=${encodeURIComponent(query)}`);
+      const res = await fetch(`${API_BASE}/geocode?q=${encodeURIComponent(query)}`, { headers: await getAuthHeader() });
       const data = await res.json();
       setGeocodeResults(data.slice(0, 5));
     } catch {
@@ -250,6 +270,7 @@ function AdminPage({ onBack }) {
   const handleFormChange = (field, value) => {
     setFormData(prev => ({ ...prev, [field]: value }));
     if (field === 'university' || field === 'location') {
+      setGeocodeField(field);
       clearTimeout(window.geocodeTimeout);
       window.geocodeTimeout = setTimeout(() => geocodeLocation(value), 600);
     }
@@ -264,37 +285,36 @@ function AdminPage({ onBack }) {
       return;
     }
     
-    if (file.size > 5 * 1024 * 1024) {
-      alert('Image too large. Max 5MB.');
+    if (file.size > 20 * 1024 * 1024) {
+      alert('Image too large. Max 20MB.');
       return;
     }
     
     setUploading(true);
     
     try {
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const base64 = reader.result;
-        const res = await fetch(`${API_BASE}/images/upload`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
-          body: JSON.stringify({ filename: file.name, data: base64 })
-        });
-        
-        if (res.ok) {
-          const data = await res.json();
-          setFormData(prev => ({ ...prev, image: data.url || data.filename }));
-          await loadImages();
-        } else {
-          const err = await res.json();
-          alert(err.error || 'Upload failed');
-        }
-        setUploading(false);
-      };
-      reader.readAsDataURL(file);
+      const res = await fetch(`${API_BASE}/images/upload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(await getAuthHeader()) },
+        body: JSON.stringify({
+          filename: file.name.replace(/\.[^.]+$/, '') + '.jpg',
+          data: await shrinkImage(file)
+        })
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        setFormData(prev => ({ ...prev, image: data.url || data.filename }));
+        await loadImages();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || 'Upload failed');
+      }
     } catch {
       alert('Upload failed');
+    } finally {
       setUploading(false);
+      e.target.value = '';
     }
     
     e.target.value = '';
@@ -327,7 +347,12 @@ function AdminPage({ onBack }) {
     }
     
     setLoading(true);
-    const payload = { ...formData, lat: parseFloat(formData.lat), lng: parseFloat(formData.lng) };
+    const payload = {
+      ...formData,
+      lat: parseFloat(formData.lat),
+      lng: parseFloat(formData.lng),
+      ...(selectedCard?.starColor && { starColor: selectedCard.starColor })
+    };
     
     try {
       const url = selectedCard ? `${API_BASE}/cards/${selectedCard.id}` : `${API_BASE}/cards`;
@@ -335,7 +360,7 @@ function AdminPage({ onBack }) {
       
       const res = await fetch(url, {
         method,
-        headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+        headers: { 'Content-Type': 'application/json', ...(await getAuthHeader()) },
         body: JSON.stringify(payload)
       });
       
@@ -355,7 +380,7 @@ function AdminPage({ onBack }) {
   const deleteCard = async (id) => {
     if (!confirm('Delete this member?')) return;
     try {
-      await fetch(`${API_BASE}/cards/${id}`, { method: 'DELETE', headers: getAuthHeader() });
+      await okFetch(`${API_BASE}/cards/${id}`, { method: 'DELETE', headers: await getAuthHeader() });
       loadCards();
       if (selectedCard?.id === id) resetForm();
     } catch {
@@ -403,7 +428,7 @@ function AdminPage({ onBack }) {
       
       const res = await fetch(url, {
         method,
-        headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+        headers: { 'Content-Type': 'application/json', ...(await getAuthHeader()) },
         body: JSON.stringify(groupFormData)
       });
       
@@ -425,7 +450,7 @@ function AdminPage({ onBack }) {
   const deleteGroup = async (id) => {
     if (!confirm('Delete this group?')) return;
     try {
-      await fetch(`${API_BASE}/groups/${id}`, { method: 'DELETE', headers: getAuthHeader() });
+      await okFetch(`${API_BASE}/groups/${id}`, { method: 'DELETE', headers: await getAuthHeader() });
       loadGroups();
       if (selectedGroup?.id === id) resetGroupForm();
       setNotification({ type: 'success', message: 'Group deleted' });
@@ -434,6 +459,12 @@ function AdminPage({ onBack }) {
       alert('Delete failed');
     }
   };
+
+  // Export image: null while closed, else 'all' or a group id
+  const [exportTeam, setExportTeam] = useState(null);
+  const closeExport = useCallback(() => setExportTeam(null), []);
+  const exportGroup = groups.find(g => g.id === exportTeam);
+  const exportMembers = exportGroup ? cards.filter(card => exportGroup.memberIds?.includes(card.id)) : cards;
 
   // Embed code generation
   const [embedGroup, setEmbedGroup] = useState('all');
@@ -476,7 +507,7 @@ function AdminPage({ onBack }) {
   if (authStatus === 'error') return (
     <div className="admin-page"><div className="admin-auth">
       <button className="back-button" onClick={onBack}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to Globe</button>
-      <div className="auth-card error"><div className="error-icon">❌</div><h1>Authentication Error</h1><button onClick={handleSignOut}>Try Again</button></div>
+      <div className="auth-card error"><h1>Authentication Error</h1><button onClick={handleSignOut}>Try Again</button></div>
     </div></div>
   );
 
@@ -498,7 +529,7 @@ function AdminPage({ onBack }) {
   if (authStatus === 'pending') return (
     <div className="admin-page"><div className="admin-auth">
       <button className="back-button" onClick={onBack}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to Globe</button>
-      <div className="auth-card pending"><div className="pending-icon">⏳</div><h1>Access Pending</h1>
+      <div className="auth-card pending"><h1>Access Pending</h1>
         {currentUser && <div className="pending-user-info">{currentUser.picture && <img src={currentUser.picture} alt="" className="pending-avatar"/>}<p><strong>{currentUser.username}</strong></p><p>{currentUser.email}</p></div>}
         <p>An admin has been notified and will review your request.</p>
         <button className="google-sign-in-btn" onClick={handleSignOut}>
@@ -518,6 +549,7 @@ function AdminPage({ onBack }) {
     <div className="admin-page">
       <div className="admin-header">
         <button className="back-button" onClick={onBack}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to Globe</button>
+        <img src={import.meta.env.BASE_URL + 'anking-logo.svg'} alt="AnKing" className="admin-logo"/>
         <h1>Member Management</h1>
         <div className="admin-user">
           {currentUser?.picture && <img src={currentUser.picture} alt="" className="user-avatar"/>}
@@ -530,6 +562,10 @@ function AdminPage({ onBack }) {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
             Embed
           </button>
+          <button className="embed-btn" onClick={() => setExportTeam('all')} disabled={cards.length === 0}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
+            Export image
+          </button>
           <button className="logout-btn" onClick={handleSignOut}>Sign Out</button>
         </div>
       </div>
@@ -537,7 +573,7 @@ function AdminPage({ onBack }) {
       {isAdmin && showUserManagement && (
         <div className="user-management-panel">
           <div className="user-section"><h3>Pending ({pendingUsers.length})</h3>
-            {pendingUsers.length === 0 ? <p className="no-users">No pending requests</p> : <ul>{pendingUsers.map(u => <li key={u.email}><div className="user-info">{u.picture && <img src={u.picture} alt="" className="list-avatar"/>}<div><span className="user-name">{u.username}</span><span className="user-email">{u.email}</span></div></div><div className="user-actions"><button className="approve" onClick={() => { console.log('clicked'); approveUser(u.email); }}>Approve</button><button className="deny" onClick={() => denyUser(u.email)}>Deny</button></div></li>)}</ul>}
+            {pendingUsers.length === 0 ? <p className="no-users">No pending requests</p> : <ul>{pendingUsers.map(u => <li key={u.email}><div className="user-info">{u.picture && <img src={u.picture} alt="" className="list-avatar"/>}<div><span className="user-name">{u.username}</span><span className="user-email">{u.email}</span></div></div><div className="user-actions"><button className="approve" onClick={() => approveUser(u.email)}>Approve</button><button className="deny" onClick={() => denyUser(u.email)}>Deny</button></div></li>)}</ul>}
           </div>
           <div className="user-section"><h3>Approved ({approvedUsers.length})</h3>
             <ul>{approvedUsers.map(u => <li key={u.email}><div className="user-info">{u.picture && <img src={u.picture} alt="" className="list-avatar"/>}<div><span className="user-name">{u.username || 'Unknown'}</span><span className="user-email">{u.email}</span></div></div><button className="revoke" onClick={() => revokeUser(u.email)}>Revoke</button></li>)}</ul>
@@ -545,14 +581,28 @@ function AdminPage({ onBack }) {
         </div>
       )}
 
+      {exportTeam && (
+        <Suspense fallback={null}>
+          <Poster
+            key={exportTeam}
+            members={exportMembers}
+            teamName={exportGroup?.name}
+            teams={groups}
+            teamId={exportTeam}
+            onTeam={setExportTeam}
+            theme="light"
+            onClose={closeExport}
+          />
+        </Suspense>
+      )}
+
       {showEmbedModal && (
         <div className="embed-modal-overlay" onClick={() => setShowEmbedModal(false)}>
           <div className="embed-modal" onClick={e => e.stopPropagation()}>
             <button className="embed-modal-close" onClick={() => setShowEmbedModal(false)}>×</button>
-            <h2>🔗 Embed Globe</h2>
+            <h2>Embed Globe</h2>
             <p className="embed-description">
-              Embed the <strong>live globe</strong> on any website. It shows real-time data, 
-              with a toggle button to show/hide all cards.
+              Embed the <strong>live globe</strong> on any website. It shows real-time data.
             </p>
             
             <div className="embed-setting">
@@ -584,7 +634,7 @@ function AdminPage({ onBack }) {
             </div>
             
             <div className="embed-info">
-              <span>📍 Footer will show: <strong>{getEmbedGroupName()}</strong></span>
+              <span>Caption will show: <strong>{getEmbedGroupName()}</strong></span>
             </div>
             
             <div className="embed-preview">
@@ -596,7 +646,7 @@ function AdminPage({ onBack }) {
             
             <div className="embed-actions">
               <button className="embed-copy-btn" onClick={copyEmbedCode}>
-                {embedCopied ? '✓ Copied!' : '📋 Copy Embed Code'}
+                {embedCopied ? 'Copied' : 'Copy Embed Code'}
               </button>
               <a 
                 className="embed-preview-btn" 
@@ -604,7 +654,7 @@ function AdminPage({ onBack }) {
                 target="_blank" 
                 rel="noopener noreferrer"
               >
-                👁 Preview Embed
+                Preview Embed
               </a>
             </div>
             
@@ -615,7 +665,7 @@ function AdminPage({ onBack }) {
                 <li><strong>Wix:</strong> Add "Embed HTML" element</li>
                 <li><strong>WordPress:</strong> Use "Custom HTML" block</li>
               </ul>
-              <p className="embed-note">✅ Live data - updates automatically!</p>
+              <p className="embed-note">Live data. Updates automatically.</p>
             </div>
           </div>
         </div>
@@ -658,12 +708,12 @@ function AdminPage({ onBack }) {
               <div className="form-group"><label>Name *</label><input type="text" value={formData.name} onChange={e => handleFormChange('name', e.target.value)} placeholder="John Doe" required/></div>
               <div className="form-group"><label>Title / Role</label><input type="text" value={formData.title} onChange={e => handleFormChange('title', e.target.value)} placeholder="Medical Student..."/></div>
               <div className="form-group"><label>University (type to search)</label><input type="text" value={formData.university} onChange={e => handleFormChange('university', e.target.value)} placeholder="e.g. Harvard Medical School"/>
-                {geocoding && formData.university && <div className="geocode-loading">Searching...</div>}
-                {geocodeResults.length > 0 && formData.university && <ul className="geocode-results">{geocodeResults.map((r,i) => <li key={i} onClick={() => selectGeocode(r)}><span className="result-name">{r.display_name}</span><span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span></li>)}</ul>}
+                {geocoding && geocodeField === 'university' && <div className="geocode-loading">Searching...</div>}
+                {geocodeResults.length > 0 && geocodeField === 'university' && <ul className="geocode-results">{geocodeResults.map((r,i) => <li key={i} onClick={() => selectGeocode(r)}><span className="result-name">{r.display_name}</span><span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span></li>)}</ul>}
               </div>
               <div className="form-group"><label>Location * (City, Region, Country)</label><input type="text" value={formData.location} onChange={e => handleFormChange('location', e.target.value)} placeholder="Boston, MA, USA" required/>
-                {geocoding && !formData.university && <div className="geocode-loading">Searching...</div>}
-                {geocodeResults.length > 0 && !formData.university && <ul className="geocode-results">{geocodeResults.map((r,i) => <li key={i} onClick={() => selectGeocode(r)}><span className="result-name">{r.display_name}</span><span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span></li>)}</ul>}
+                {geocoding && geocodeField === 'location' && <div className="geocode-loading">Searching...</div>}
+                {geocodeResults.length > 0 && geocodeField === 'location' && <ul className="geocode-results">{geocodeResults.map((r,i) => <li key={i} onClick={() => selectGeocode(r)}><span className="result-name">{r.display_name}</span><span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span></li>)}</ul>}
               </div>
               <div className="form-row">
                 <div className="form-group"><label>Latitude *</label><input type="number" step="any" value={formData.lat} onChange={e => handleFormChange('lat', e.target.value)} placeholder="42.3601" required/></div>
@@ -672,13 +722,13 @@ function AdminPage({ onBack }) {
               <div className="form-group">
                 <label>Profile Image</label>
                 <div className="image-input-row">
-                  <select value={formData.image} onChange={e => handleFormChange('image', e.target.value)}>
+                  <select value={formData.image.split('/').pop()} onChange={e => handleFormChange('image', e.target.value)}>
                     <option value="">No image</option>
                     {availableImages.map(img => <option key={img} value={img}>{img}</option>)}
                   </select>
                   <input type="file" ref={fileInputRef} onChange={handleImageUpload} accept="image/png,image/jpeg,image/webp" style={{display:'none'}}/>
                   <button type="button" className="upload-btn" onClick={() => fileInputRef.current?.click()} disabled={uploading}>
-                    {uploading ? 'Uploading...' : '📤 Upload'}
+                    {uploading ? 'Uploading...' : 'Upload'}
                   </button>
                 </div>
                 {formData.image && <div className="image-preview"><img src={getImageUrl(formData.image)} alt="Preview"/></div>}
@@ -798,7 +848,7 @@ function AdminPage({ onBack }) {
 
       {notification && (
         <div className={`toast-notification ${notification.type}`}>
-          {notification.type === 'success' ? '✓' : 'ℹ'} {notification.message}
+          {notification.message}
         </div>
       )}
     </div>
