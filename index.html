@@ -2,11 +2,12 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/anking-globe/star.svg" />
+    <link rel="icon" type="image/svg+xml" href="/anking-globe/anking-icon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="The maintainers and illustrators behind the AnKing decks, and where in the world they are." />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Poppins:wght@400;500;600&display=swap" rel="stylesheet">
     <title>AnKing Globe</title>
     <script>
       // Handle GitHub Pages SPA routing
@@ -22,9 +23,15 @@
         }
       })();
     </script>
-    <script type="module" crossorigin src="/anking-globe/assets/index-BKczs1jy.js"></script>
-    <link rel="stylesheet" crossorigin href="/anking-globe/assets/index-BBZZqBhL.css">
-  </head>
+    <script>
+    try {
+      var saved = new URLSearchParams(location.search).get('theme') || localStorage.getItem('anking-globe-theme');
+      if (saved === 'dark') document.documentElement.dataset.theme = 'dark';
+    } catch (e) {}
+  </script>
+  <script type="module" crossorigin src="/anking-globe/assets/index-DPe_F4FR.js"></script>
+  <link rel="stylesheet" crossorigin href="/anking-globe/assets/index-DP-_3M0u.css">
+</head>
   <body>
     <div id="root"></div>
   </body>
