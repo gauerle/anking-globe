@@ -5,6 +5,9 @@ updates:
     schedule:
       interval: weekly
     groups:
+      # React and React DOM, and their types, must move together: split up, npm cannot install them
+      react:
+        patterns: [react, react-dom, '@types/react', '@types/react-dom']
       site-minor-and-patch:
         update-types: [minor, patch]
 
