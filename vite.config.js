@@ -24,8 +24,8 @@ function contentSecurityPolicy() {
       const policy = [
         "default-src 'self'",
         `script-src 'self' ${hashes.join(' ')} https://apis.google.com`,
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-        'font-src https://fonts.gstatic.com',
+        "style-src 'self' 'unsafe-inline'",
+        "font-src 'self'",
         "img-src 'self' data: blob: https://storage.googleapis.com https://*.googleusercontent.com",
         `connect-src 'self' ${API} https://storage.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com`,
         'frame-src https://anking-globe.firebaseapp.com https://accounts.google.com',
@@ -49,10 +49,14 @@ function contentSecurityPolicy() {
 
 // The globe is loaded lazily so the page can show before three.js arrives. Preloading its file
 // from the page itself means it still downloads alongside the main file instead of after it.
-function preloadGlobe() {
+// The fonts the first screen uses are preloaded too: the page is empty until the scripts run, so
+// without a hint the browser would only ask for them once the text is on screen.
+const FIRST_SCREEN_FONTS = ['rajdhani-500-latin.woff2', 'rajdhani-700-latin.woff2'];
+
+function preloadFirstScreen() {
   let base = '/';
   return {
-    name: 'preload-globe',
+    name: 'preload-first-screen',
     apply: 'build',
     configResolved(config) {
       base = config.base;
@@ -67,21 +71,32 @@ function preloadGlobe() {
           files.add(name);
           chunk.imports.forEach(add);
         };
-        for (const chunk of Object.values(bundle || {})) {
-          if (chunk.type === 'chunk' && chunk.facadeModuleId?.endsWith('/components/Globe.jsx')) add(chunk.fileName);
+        const fonts = [];
+        for (const item of Object.values(bundle || {})) {
+          if (item.type === 'chunk' && item.facadeModuleId?.endsWith('/components/Globe.jsx')) add(item.fileName);
+          const names = item.type === 'asset' ? [...(item.names || []), item.name].filter(Boolean) : [];
+          if (names.some(name => FIRST_SCREEN_FONTS.includes(name.split('/').pop()))) fonts.push(item.fileName);
         }
-        return [...files].map(file => ({
-          tag: 'link',
-          attrs: { rel: 'modulepreload', crossorigin: true, href: base + file },
-          injectTo: 'head',
-        }));
+        if (fonts.length !== FIRST_SCREEN_FONTS.length) throw new Error('preload-first-screen: fonts not found in the bundle');
+        return [
+          ...fonts.map(file => ({
+            tag: 'link',
+            attrs: { rel: 'preload', as: 'font', type: 'font/woff2', crossorigin: true, href: base + file },
+            injectTo: 'head',
+          })),
+          ...[...files].map(file => ({
+            tag: 'link',
+            attrs: { rel: 'modulepreload', crossorigin: true, href: base + file },
+            injectTo: 'head',
+          })),
+        ];
       },
     },
   };
 }
 
 export default defineConfig({
-  plugins: [react(), preloadGlobe(), contentSecurityPolicy()],
+  plugins: [react(), preloadFirstScreen(), contentSecurityPolicy()],
   base: '/anking-globe/',
   build: {
     // Source maps stay off so the published site carries only the built code

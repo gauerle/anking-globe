@@ -15,6 +15,11 @@ const PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, 2);
 // The painted map is the biggest thing held in memory. A small screen never shows more
 // than a 2048-pixel-wide map can give, so only larger screens get the sharper 4096 one.
 const MAP_WIDTH = Math.PI * 0.88 * Math.min(window.screen.width, window.screen.height) * PIXEL_RATIO > 2600 ? 4096 : 2048;
+// While the globe only turns by itself it moves a fraction of a pixel a frame, so 30 frames a second
+// look the same as 60 (or 120 on fast screens) at a fraction of the work
+const IDLE_FRAME_MS = 1000 / 30;
+// After a drag the globe keeps gliding for a moment, and that glide is drawn at full rate
+const SETTLE_MS = 1500;
 
 // Countries with members are painted in AnKing blue
 const PALETTES = {
@@ -67,10 +72,12 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     return () => clearTimeout(timer);
   }, []);
 
-  // Any change from React (a selection, the card's contents, new members) needs a fresh frame
+  // Any change from React (a selection, the card's contents, new members) needs a fresh frame,
+  // and the card is measured again in case its contents changed
   useEffect(() => {
     live.current.selectedId = selectedId;
     live.current.autoRotate = autoRotate;
+    live.current.cardSize = null;
     invalidate.current();
   });
 
@@ -78,7 +85,16 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     const host = hostRef.current;
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'low-power' });
+    // Each sphere is drawn whole with its back turned away, so no depth or stencil buffer is needed.
+    // On sharp screens the extra pixels already smooth the rim, and multisampling would hold four
+    // copies of a canvas that is millions of pixels; only standard screens keep it.
+    const renderer = new THREE.WebGLRenderer({
+      antialias: PIXEL_RATIO < 2,
+      alpha: true,
+      depth: false,
+      stencil: false,
+      powerPreference: 'low-power',
+    });
     renderer.setPixelRatio(PIXEL_RATIO);
     host.appendChild(renderer.domElement);
 
@@ -237,13 +253,23 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       dirty = true;
     };
 
+    let settleUntil = 0;
     controls.addEventListener('start', () => {
       dragging = true;
       flight = null;
     });
     controls.addEventListener('end', () => {
       dragging = false;
+      settleUntil = performance.now() + SETTLE_MS;
     });
+
+    // The card's size is read once per change instead of every frame, so moving it never forces a layout
+    const card = cardRef.current;
+    const cardObserver = new ResizeObserver(() => {
+      live.current.cardSize = null;
+      dirty = true;
+    });
+    cardObserver.observe(card);
 
     const projected = new THREE.Vector3();
 
@@ -289,31 +315,53 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
         projected.copy(point.position).project(camera);
         point.x = (projected.x * 0.5 + 0.5) * width;
         point.y = (-projected.y * 0.5 + 0.5) * height;
-        point.el.style.opacity = opacity;
+        // Most photos face the viewer fully, so their fade and press settings are written only when they change
+        const fade = Math.round(opacity * 100) / 100;
+        if (fade !== point.opacity) {
+          point.el.style.opacity = fade;
+          point.opacity = fade;
+        }
         // A photo fading out at the rim must not take a press meant for a clear one under it
-        point.el.style.pointerEvents = opacity < 0.5 ? 'none' : '';
+        const pressable = opacity >= 0.5;
+        if (pressable !== point.pressable) {
+          point.el.style.pointerEvents = pressable ? '' : 'none';
+          point.pressable = pressable;
+        }
         point.el.style.transform = `translate3d(${point.x}px, ${point.y}px, 0)`;
         if (point.id === state.selectedId) selected = point;
       }
 
-      const card = cardRef.current;
-      if (!card) return;
       if (!selected) {
-        card.style.visibility = 'hidden';
+        if (state.cardShown !== false) card.style.visibility = 'hidden';
+        state.cardShown = false;
         return;
       }
-      const x = clamp(selected.x - card.offsetWidth / 2, 8, width - card.offsetWidth - 8);
+      state.cardSize ??= [card.offsetWidth, card.offsetHeight];
+      const [cardWidth, cardHeight] = state.cardSize;
+      const x = clamp(selected.x - cardWidth / 2, 8, width - cardWidth - 8);
       const gap = pin + 10;
-      const above = selected.y - card.offsetHeight - gap;
+      const above = selected.y - cardHeight - gap;
       const y = above < 8 ? selected.y + pin * 0.65 + 10 : above;
-      card.style.visibility = 'visible';
+      if (state.cardShown !== true) card.style.visibility = 'visible';
+      state.cardShown = true;
       card.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     };
 
     let raf;
+    let lastUpdate = performance.now();
     const frame = now => {
       raf = requestAnimationFrame(frame);
       if (!onScreen) return;
+
+      const state = live.current;
+      controls.autoRotate =
+        state.autoRotate && !state.selectedId && !flight && !dragging && !markerFocused;
+      // A globe that only turns by itself is drawn at a gentler rate; anything else is drawn at once
+      if (controls.autoRotate && !dirty && now > settleUntil && now - lastUpdate < IDLE_FRAME_MS - 2) return;
+      // The turn is measured in time, so it runs at the same speed on every screen and frame rate.
+      // A long gap (a hidden tab, the globe scrolled away) is not made up in one jump.
+      const elapsed = Math.min(now - lastUpdate, 100) / 1000;
+      lastUpdate = now;
 
       if (flight) {
         const t = Math.min(1, (now - flight.start) / flight.duration);
@@ -327,11 +375,8 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
         if (t === 1) flight = null;
       }
 
-      const state = live.current;
-      controls.autoRotate =
-        state.autoRotate && !state.selectedId && !flight && !dragging && !markerFocused;
       // update() reports whether the camera moved: by a turn, a drag, its easing or a flight
-      const moved = controls.update();
+      const moved = controls.update(elapsed);
       if (!moved && !dirty) return;
       dirty = false;
       renderer.render(scene, camera);
@@ -342,6 +387,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     return () => {
       cancelAnimationFrame(raf);
       observer.disconnect();
+      cardObserver.disconnect();
       visibility.disconnect();
       layer.removeEventListener('focusin', onFocusChange);
       layer.removeEventListener('focusout', onFocusChange);
