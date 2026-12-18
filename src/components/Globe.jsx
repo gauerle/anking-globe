@@ -11,7 +11,10 @@ const FIT_DISTANCE = 328; // globe fills about 88% of the stage height
 const MIN_GAP = 1.5; // degrees between markers that share a city
 const START = { lat: 28, lng: -35 };
 const MEMBER_ZOOM = 0.66; // share of the fit distance when a member is selected
-const MAP_WIDTH = 4096;
+const PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, 2);
+// The painted map is the biggest thing held in memory. A small screen never shows more
+// than a 2048-pixel-wide map can give, so only larger screens get the sharper 4096 one.
+const MAP_WIDTH = Math.PI * 0.88 * Math.min(window.screen.width, window.screen.height) * PIXEL_RATIO > 2600 ? 4096 : 2048;
 
 // Countries with members are painted in AnKing blue
 const PALETTES = {
@@ -54,6 +57,8 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
   const paintLand = useRef(null);
   const hadSelection = useRef(false);
   const paintOcean = useRef(null);
+  const invalidate = useRef(() => {});
+  const painted = useRef('');
   const [intro, setIntro] = useState(true);
 
   // The first-load pop-in of the photos runs once
@@ -62,17 +67,19 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     return () => clearTimeout(timer);
   }, []);
 
+  // Any change from React (a selection, the card's contents, new members) needs a fresh frame
   useEffect(() => {
     live.current.selectedId = selectedId;
     live.current.autoRotate = autoRotate;
+    invalidate.current();
   });
 
   useEffect(() => {
     const host = hostRef.current;
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'low-power' });
+    renderer.setPixelRatio(PIXEL_RATIO);
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -130,12 +137,29 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     land.visible = false;
     scene.add(land);
 
+    // Frames are drawn only when something has changed, so a still globe costs nothing
+    let dirty = true;
+    invalidate.current = () => {
+      dirty = true;
+    };
+
     paintOcean.current = palette => {
       ocean.material.uniforms.center.value.set(palette.ocean);
       ocean.material.uniforms.rim.value.set(palette.rim);
+      dirty = true;
     };
 
+    // Once the map is on the graphics card, the canvas behind it is shrunk to free its memory.
+    // Every repaint sizes it back up first.
+    mapTexture.onUpdate = () => {
+      mapCanvas.width = 1;
+      mapCanvas.height = 1;
+    };
+    let lastPaint = null;
     paintLand.current = (countries, highlighted, palette) => {
+      lastPaint = [countries, highlighted, palette];
+      mapCanvas.width = MAP_WIDTH;
+      mapCanvas.height = MAP_WIDTH / 2;
       const ctx = mapCanvas.getContext('2d');
       ctx.clearRect(0, 0, mapCanvas.width, mapCanvas.height);
       paintMap(ctx, countries, {
@@ -144,11 +168,16 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
         highlight: palette.member,
         highlighted,
         border: palette.border,
-        lineWidth: 2.5,
+        lineWidth: (2.5 * MAP_WIDTH) / 4096,
       });
       mapTexture.needsUpdate = true;
       land.visible = true;
+      dirty = true;
     };
+
+    // A lost graphics context comes back empty, and the map must be painted again from its data
+    const onRestored = () => lastPaint && paintLand.current?.(...lastPaint);
+    renderer.domElement.addEventListener('webglcontextrestored', onRestored);
 
     let width = 0;
     let height = 0;
@@ -170,10 +199,28 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
 
       // Resizing clears the canvas, so draw at once to avoid a blank frame while the panel slides
       renderer.render(scene, camera);
+      dirty = true;
     };
     const observer = new ResizeObserver(resize);
     observer.observe(host);
     resize();
+
+    // Nothing is drawn while the globe is scrolled out of view (on phones the panel covers it)
+    let onScreen = true;
+    const visibility = new IntersectionObserver(([entry]) => {
+      onScreen = entry.isIntersecting;
+      dirty = true;
+    });
+    visibility.observe(host);
+
+    // A marker holding keyboard focus must not rotate out of view
+    let markerFocused = false;
+    const layer = markersRef.current;
+    const onFocusChange = () => {
+      markerFocused = Boolean(layer.querySelector('.marker:focus-visible'));
+    };
+    layer.addEventListener('focusin', onFocusChange);
+    layer.addEventListener('focusout', onFocusChange);
 
     // Flights turn the globe in latitude and longitude, so it stays upright
     let flight = null;
@@ -187,6 +234,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       const to = new THREE.Spherical().setFromVector3(target);
       const turn = ((((to.theta - from.theta + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
       flight = { from, to, turn, start: performance.now(), duration: reducedMotion ? 1 : 900 };
+      dirty = true;
     };
 
     controls.addEventListener('start', () => {
@@ -265,6 +313,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     let raf;
     const frame = now => {
       raf = requestAnimationFrame(frame);
+      if (!onScreen) return;
 
       if (flight) {
         const t = Math.min(1, (now - flight.start) / flight.duration);
@@ -279,11 +328,12 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       }
 
       const state = live.current;
-      // A marker holding keyboard focus must not rotate out of view
-      const markerFocused = markersRef.current?.querySelector('.marker:focus-visible');
       controls.autoRotate =
         state.autoRotate && !state.selectedId && !flight && !dragging && !markerFocused;
-      controls.update();
+      // update() reports whether the camera moved: by a turn, a drag, its easing or a flight
+      const moved = controls.update();
+      if (!moved && !dirty) return;
+      dirty = false;
       renderer.render(scene, camera);
       placeOverlay();
     };
@@ -292,6 +342,11 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     return () => {
       cancelAnimationFrame(raf);
       observer.disconnect();
+      visibility.disconnect();
+      layer.removeEventListener('focusin', onFocusChange);
+      layer.removeEventListener('focusout', onFocusChange);
+      renderer.domElement.removeEventListener('webglcontextrestored', onRestored);
+      invalidate.current = () => {};
       controls.dispose();
       ocean.geometry.dispose();
       ocean.material.dispose();
@@ -321,15 +376,22 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       };
     });
     live.current.room = null;
+    invalidate.current();
   }, [members]);
 
+  // Painting the map is the costliest step, so it is skipped when the same countries are already shown
   useEffect(() => {
     const palette = PALETTES[theme] || PALETTES.light;
+    const highlighted = new Set(members.map(countryOf));
+    const key = `${theme}|${[...highlighted].sort().join('|')}`;
     let current = true;
     paintOcean.current?.(palette);
+    if (key === painted.current) return undefined;
     loadCountries()
       .then(countries => {
-        if (current) paintLand.current?.(countries, new Set(members.map(countryOf)), palette);
+        if (!current || !paintLand.current) return;
+        paintLand.current(countries, highlighted, palette);
+        painted.current = key;
       })
       .catch(() => {});
     return () => {

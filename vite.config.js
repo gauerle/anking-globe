@@ -47,8 +47,41 @@ function contentSecurityPolicy() {
   };
 }
 
+// The globe is loaded lazily so the page can show before three.js arrives. Preloading its file
+// from the page itself means it still downloads alongside the main file instead of after it.
+function preloadGlobe() {
+  let base = '/';
+  return {
+    name: 'preload-globe',
+    apply: 'build',
+    configResolved(config) {
+      base = config.base;
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, { bundle }) {
+        const files = new Set();
+        const add = name => {
+          const chunk = bundle?.[name];
+          if (!chunk || chunk.type !== 'chunk' || chunk.isEntry || files.has(name)) return;
+          files.add(name);
+          chunk.imports.forEach(add);
+        };
+        for (const chunk of Object.values(bundle || {})) {
+          if (chunk.type === 'chunk' && chunk.facadeModuleId?.endsWith('/components/Globe.jsx')) add(chunk.fileName);
+        }
+        return [...files].map(file => ({
+          tag: 'link',
+          attrs: { rel: 'modulepreload', crossorigin: true, href: base + file },
+          injectTo: 'head',
+        }));
+      },
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), contentSecurityPolicy()],
+  plugins: [react(), preloadGlobe(), contentSecurityPolicy()],
   base: '/anking-globe/',
   build: {
     // Source maps stay off so the published site carries only the built code

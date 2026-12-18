@@ -1,19 +1,23 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
-import Globe from './components/Globe';
 import Panel from './components/Panel';
 import MemberCard from './components/MemberCard';
 import { useCards } from './hooks/useCards';
 import { useGroups } from './hooks/useGroups';
 import { countryOf, centroid, teamLabel } from './utils/stats';
 
-// The admin page pulls in Firebase, so it loads only when opened
-const AdminPage = lazy(() =>
-  import('./components/AdminPage').catch(() => {
-    // A new deploy removed this build's files; reload to pick up the new one
+// A new deploy removes the old build's files; reload to pick up the new one
+const reloadOnMissing = load => () =>
+  load().catch(() => {
     window.location.reload();
     return new Promise(() => {});
-  })
-);
+  });
+
+// three.js is most of the code, so the globe arrives on its own while the rest of the page shows.
+// The build preloads its file alongside the main one (see vite.config.js).
+const Globe = lazy(reloadOnMissing(() => import('./components/Globe')));
+
+// The admin page pulls in Firebase, so it loads only when opened
+const AdminPage = lazy(reloadOnMissing(() => import('./components/AdminPage')));
 
 
 const params = new URLSearchParams(window.location.search);
@@ -316,18 +320,20 @@ function App() {
           </div>
         )}
 
-        <Globe
-          members={members}
-          selectedId={selected?.id}
-          onSelect={selectMember}
-          autoRotate={autoRotate}
-          focus={focus}
-          country={country}
-          theme={theme}
-          embed={IS_EMBED}
-        >
-          {selected && <MemberCard key={selected.id} member={selected} onClose={() => setSelectedId(null)} />}
-        </Globe>
+        <Suspense fallback={null}>
+          <Globe
+            members={members}
+            selectedId={selected?.id}
+            onSelect={selectMember}
+            autoRotate={autoRotate}
+            focus={focus}
+            country={country}
+            theme={theme}
+            embed={IS_EMBED}
+          >
+            {selected && <MemberCard key={selected.id} member={selected} onClose={() => setSelectedId(null)} />}
+          </Globe>
+        </Suspense>
         {IS_EMBED && (
           <p className="embed-caption">
             <img src={`${BASE}anking-icon.svg`} alt="AnKing" />

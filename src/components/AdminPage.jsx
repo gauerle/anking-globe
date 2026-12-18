@@ -27,7 +27,11 @@ async function okFetch(url, options) {
 }
 
 // Photos show at 72px at most, so shrink them before upload
-async function shrinkImage(file, maxSide = 640) {
+const PHOTO_SIDE = 640;
+// A photo already shrunk to PHOTO_SIDE is well under this
+const LARGE_PHOTO = 250 * 1024;
+
+async function shrinkImage(file, maxSide = PHOTO_SIDE) {
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement('canvas');
@@ -494,6 +498,72 @@ function AdminPage({ onBack }) {
   const exportGroup = groups.find(g => g.id === exportTeam);
   const exportMembers = exportGroup ? cards.filter(card => exportGroup.memberIds?.includes(card.id)) : cards;
 
+  // Photos added before uploads were shrunk can be several megabytes each, and every visitor
+  // downloads every one of them to show it at about 50 pixels. They are found by asking the
+  // bucket for each photo's size, and are shrunk in one go like a fresh upload.
+  const [largePhotos, setLargePhotos] = useState([]);
+  const [shrinking, setShrinking] = useState(null); // progress text while photos are being shrunk
+
+  useEffect(() => {
+    let current = true;
+    Promise.all(
+      cards
+        .filter(card => getImageUrl(card.image))
+        .map(card =>
+          fetch(getImageUrl(card.image), { method: 'HEAD' })
+            .then(res => (Number(res.headers.get('content-length')) > LARGE_PHOTO ? card : null))
+            .catch(() => null)
+        )
+    ).then(found => current && setLargePhotos(found.filter(Boolean)));
+    return () => {
+      current = false;
+    };
+  }, [cards]);
+
+  const shrinkLargePhotos = async () => {
+    const list = largePhotos;
+    if (!confirm(`Shrink ${list.length} large ${list.length === 1 ? 'photo' : 'photos'}? Each is replaced by a ${PHOTO_SIDE}px copy, the size new uploads get.`)) return;
+    let failed = 0;
+    for (const [index, card] of list.entries()) {
+      setShrinking(`Shrinking photos: ${index + 1} of ${list.length}`);
+      try {
+        const blob = await okFetch(getImageUrl(card.image)).then(res => res.blob());
+        const headers = { 'Content-Type': 'application/json', ...(await getAuthHeader()) };
+        const upload = await okFetch(`${API_BASE}/images/upload`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ data: await shrinkImage(blob) }),
+        }).then(res => res.json());
+        if (typeof upload.image !== 'string' || !upload.image.startsWith('draft:')) throw new Error('Unexpected reply');
+        // Saving the card publishes the new photo, and the server removes the old one once no card uses it
+        await okFetch(`${API_BASE}/cards/${card.id}`, {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({
+            name: card.name,
+            title: card.title || '',
+            university: card.university || '',
+            location: card.location || '',
+            lat: card.lat,
+            lng: card.lng,
+            image: upload.image,
+          }),
+        });
+      } catch (err) {
+        console.error('Shrink photo error:', card.name, err);
+        failed++;
+      }
+    }
+    setShrinking(null);
+    await Promise.all([loadCards(), loadImages()]);
+    setNotification(
+      failed
+        ? { type: 'error', message: `${failed} of ${list.length} photos could not be shrunk` }
+        : { type: 'success', message: `Shrunk ${list.length} ${list.length === 1 ? 'photo' : 'photos'}` }
+    );
+    setTimeout(() => setNotification(null), 4000);
+  };
+
   // Embed code generation
   const [embedGroup, setEmbedGroup] = useState('all');
   
@@ -594,6 +664,17 @@ function AdminPage({ onBack }) {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
             Export image
           </button>
+          {largePhotos.length > 0 && (
+            <button
+              className="embed-btn"
+              onClick={shrinkLargePhotos}
+              disabled={Boolean(shrinking)}
+              title="Some photos are far larger than the globe needs, which slows the page for every visitor"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
+              {shrinking || `Shrink ${largePhotos.length} large ${largePhotos.length === 1 ? 'photo' : 'photos'}`}
+            </button>
+          )}
           <button className="logout-btn" onClick={handleSignOut}>Sign Out</button>
         </div>
       </div>
