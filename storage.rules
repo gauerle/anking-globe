@@ -1,12 +1,17 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Card images are public to read
+    // Card photos are public to read, one file at a time: the folder cannot be listed.
+    // (The site loads them from storage.googleapis.com, where each file is made public on upload.)
     match /cards/{filename} {
-      // One file at a time: the folder cannot be listed
       allow get: if true;
-      // Uploads go through the API, which checks approval
-      allow write: if false;
+      // Uploads go through the API, which checks approval and the file's type
+      allow list, write: if false;
+    }
+
+    // Everything else is closed
+    match /{path=**} {
+      allow read, write: if false;
     }
   }
 }

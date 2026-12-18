@@ -1,0 +1,728 @@
+// The API as an Express app. Firebase, storage and mail are passed in, so tests can run it against fakes.
+const express = require('express');
+const cors = require('cors');
+const helmet = require('helmet');
+const { rateLimit } = require('express-rate-limit');
+const crypto = require('crypto');
+
+const SITE_URL = 'https://gauerle.github.io/anking-globe/';
+const SITE_ORIGIN = 'https://gauerle.github.io';
+const DEV_ORIGINS = ['http://localhost:5173', 'http://localhost:3000'];
+
+const WEEK = 7 * 24 * 60 * 60 * 1000;
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+
+// Firestore auto ids are 20 letters and digits
+const DOC_ID = /^[A-Za-z0-9]{1,64}$/;
+// A photo's file name: letters, digits, dot, dash and underscore, but never "." or ".."
+const PHOTO_NAME = /^(?!\.{1,2}$)[\w.-]{1,200}$/;
+const EMAIL = /^[^\s@/\\]{1,64}@[^\s@/\\]{1,190}\.[^\s@/\\]{1,63}$/;
+const TOKEN = /^[0-9a-f]{64}$/;
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function hashToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+const isText = (value, max) => typeof value === 'string' && value.length <= max;
+
+// A coordinate given as a number or a numeric string; anything else is NaN
+function toNumber(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value.trim()) return Number(value);
+  return NaN;
+}
+
+function isEmail(value) {
+  return typeof value === 'string' && value.length <= 254 && EMAIL.test(value);
+}
+
+function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log = console }) {
+  const app = express();
+  // The bucket is looked up on first use, since deploy tooling loads this file without one
+  const getBucket = typeof bucket === 'function' ? bucket : () => bucket;
+  const photosUrl = () => `https://storage.googleapis.com/${getBucket().name}/cards/`;
+
+  // req.protocol reads X-Forwarded-Proto from the Google front end
+  app.set('trust proxy', true);
+  app.disable('x-powered-by');
+
+  // The API answers JSON only, so nothing it sends may run as a page, be framed or be cached by a proxy
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        useDefaults: false,
+        directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"], baseUri: ["'none'"], formAction: ["'none'"] },
+      },
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+      referrerPolicy: { policy: 'no-referrer' },
+    })
+  );
+  app.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+
+  // Exact origin match only. The API takes a bearer token, never cookies, so credentials stay off.
+  app.use(
+    cors({
+      origin: emulator ? [SITE_ORIGIN, ...DEV_ORIGINS] : [SITE_ORIGIN],
+      methods: ['GET', 'POST', 'PUT', 'DELETE'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
+      maxAge: 600,
+    })
+  );
+
+  // Only the photo upload needs a large body
+  const smallBody = express.json({ limit: '100kb' });
+  const photoBody = express.json({ limit: '8mb' });
+  app.use((req, res, next) => (req.path === '/images/upload' ? photoBody : smallBody)(req, res, next));
+
+  // ============ RATE LIMITS ============
+  // Counted per signed-in user, so a shared address is not penalised and a forged
+  // X-Forwarded-For changes nothing. The counts live in each instance's memory.
+  const limit = (windowMs, limit, key = req => req.user.uid) =>
+    rateLimit({
+      windowMs,
+      limit,
+      keyGenerator: key,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      validate: false,
+      handler: (req, res) => res.status(429).json({ error: 'Too many requests' }),
+    });
+  const requestLimit = limit(60 * 60 * 1000, 5);
+  const writeLimit = limit(10 * 60 * 1000, 120);
+  const uploadLimit = limit(10 * 60 * 1000, 30);
+  const geocodeLimit = limit(60 * 1000, 30);
+  const emailActionLimit = limit(10 * 60 * 1000, 20, req => String(req.body?.email || '').toLowerCase().slice(0, 254));
+
+  // ============ HELPERS ============
+
+  async function getAdmins() {
+    try {
+      const doc = await db.collection('config').doc('settings').get();
+      const list = doc.exists ? doc.data().adminEmails : null;
+      return Array.isArray(list) ? list.filter(e => typeof e === 'string').map(e => e.toLowerCase()) : [];
+    } catch (error) {
+      log.error('Admin list error:', error.message);
+      return [];
+    }
+  }
+
+  // Records who did what. A failure here never blocks the request.
+  async function audit(actor, action, target) {
+    try {
+      await db.collection('auditLog').add({ actor, action, target: String(target ?? ''), at: FieldValue.serverTimestamp() });
+    } catch (error) {
+      log.error('Audit log error:', error.message);
+    }
+  }
+
+  // Checks the Firebase ID token and returns who sent it. The site signs in with Google only,
+  // so a token from any other provider, or with an unverified email, is refused.
+  async function identify(req) {
+    const header = req.headers.authorization || '';
+    if (!header.startsWith('Bearer ')) throw new HttpError(401, 'Unauthorized');
+    const token = header.slice('Bearer '.length).trim();
+    if (!token || token.length > 4096) throw new HttpError(401, 'Unauthorized');
+
+    let decoded;
+    try {
+      // checkRevoked: a disabled account or signed-out session stops working at once, not after the hour
+      decoded = await auth.verifyIdToken(token, true);
+    } catch {
+      throw new HttpError(401, 'Invalid or expired token');
+    }
+    if (decoded.firebase?.sign_in_provider !== 'google.com') throw new HttpError(403, 'Forbidden');
+    if (!decoded.email_verified || !isEmail(decoded.email)) throw new HttpError(403, 'Forbidden');
+    return { uid: decoded.uid, email: decoded.email.toLowerCase(), name: decoded.name, picture: decoded.picture };
+  }
+
+  const authenticate = async (req, res, next) => {
+    try {
+      req.user = await identify(req);
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  // Admins, and users an admin approved
+  const requireApproved = async (req, res, next) => {
+    try {
+      const { email } = req.user;
+      if ((await getAdmins()).includes(email)) return next();
+      const userDoc = await db.collection('users').doc(email).get();
+      if (userDoc.exists && userDoc.data().status === 'approved') return next();
+      return res.status(403).json({ error: 'Forbidden' });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  const requireAdmin = async (req, res, next) => {
+    try {
+      if ((await getAdmins()).includes(req.user.email)) return next();
+      return res.status(403).json({ error: 'Admin only' });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  // A path id must be a plain Firestore id, so it can never name a nested document
+  const validId = (req, res, next) => (DOC_ID.test(req.params.id) ? next() : res.status(400).json({ error: 'Invalid id' }));
+
+  const validEmailParam = (req, res, next) => {
+    const email = String(req.params.email || '').toLowerCase();
+    if (!isEmail(email)) return res.status(400).json({ error: 'Invalid email' });
+    req.target = email;
+    next();
+  };
+
+  // A photo is a file in the bucket's cards folder, given as its name or its full address
+  function photoName(image) {
+    if (!image) return '';
+    const photos = photosUrl();
+    const name = image.startsWith(photos) ? image.slice(photos.length) : image;
+    return PHOTO_NAME.test(name) ? name : null;
+  }
+
+  // A card's fields in their stored form, or null when any of them is malformed
+  function cleanCard(body) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+    const { name, location } = body;
+    const title = body.title ?? '';
+    const university = body.university ?? '';
+    const image = body.image ?? '';
+    const lat = toNumber(body.lat);
+    const lng = toNumber(body.lng);
+
+    if (!isText(name, 120) || !name.trim() || !isText(location, 200) || !location.trim()) return null;
+    if (!isText(title, 120) || !isText(university, 200)) return null;
+    if (!(Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) return null;
+    if (!isText(image, 300) || photoName(image) === null) return null;
+    return { name: name.trim(), title, university, location, lat, lng, image };
+  }
+
+  function cleanGroup(body) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+    const { name } = body;
+    const memberIds = body.memberIds ?? [];
+    const color = body.color ?? '#9333ea';
+
+    if (!isText(name, 120) || !name.trim() || typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) return null;
+    if (!Array.isArray(memberIds) || memberIds.length > 500 || !memberIds.every(id => typeof id === 'string' && DOC_ID.test(id))) return null;
+    return { name: name.trim(), memberIds: [...new Set(memberIds)], color };
+  }
+
+  // Only these fields ever leave the API, whatever else a document holds
+  const publicCard = doc => {
+    const d = doc.data();
+    return { id: doc.id, name: d.name, title: d.title, university: d.university, location: d.location, lat: d.lat, lng: d.lng, image: d.image };
+  };
+  const publicGroup = doc => {
+    const d = doc.data();
+    return { id: doc.id, name: d.name, color: d.color, memberIds: d.memberIds };
+  };
+  const listedUser = doc => {
+    const d = doc.data();
+    return { id: doc.id, email: d.email, username: d.username, picture: d.picture, status: d.status, requestedAt: d.requestedAt ?? null, approvedAt: d.approvedAt ?? null };
+  };
+
+  // Removes a photo from the bucket once no card shows it
+  async function deletePhotoIfUnused(image) {
+    try {
+      const name = typeof image === 'string' ? photoName(image) : null;
+      if (!name) return;
+      const inUse = await db.collection('cards').where('image', 'in', [photosUrl() + name, name]).limit(1).get();
+      if (inUse.empty) await getBucket().file(`cards/${name}`).delete({ ignoreNotFound: true });
+    } catch (error) {
+      log.error('Photo cleanup error:', error.message);
+    }
+  }
+
+  // Base URL of this API as the caller reached it; cloudfunctions.net URLs carry the function name as a path prefix
+  function apiBaseUrl(req) {
+    const host = req.get('host');
+    const prefix = host.endsWith('.cloudfunctions.net') ? '/api' : '';
+    return `${req.protocol}://${host}${prefix}`;
+  }
+
+  async function sendAccessRequestEmail(baseUrl, actionToken, userEmail, userName, userPicture) {
+    const admins = await getAdmins();
+    if (admins.length === 0) {
+      log.log('No admin emails configured');
+      return false;
+    }
+
+    const actionUrl = action => `${baseUrl}/auth/email-action?` + new URLSearchParams({ action, email: userEmail, token: actionToken }).toString();
+
+    return mailer.send({
+      to: admins.join(','),
+      subject: `🌍 New Access Request: ${userName || userEmail}`,
+      html: `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
+        <div style="background: linear-gradient(135deg, #1e1e2e 0%, #2d2d44 100%); border-radius: 16px; padding: 32px; color: white;">
+          <h1 style="margin: 0 0 24px 0; font-size: 24px;">🌍 New Access Request</h1>
+          <div style="background: rgba(255,255,255,0.1); border-radius: 12px; padding: 20px; margin-bottom: 24px;">
+            ${userPicture ? `<img src="${escapeHtml(userPicture)}" alt="" style="width: 64px; height: 64px; border-radius: 50%; margin-bottom: 12px;">` : ''}
+            <p style="margin: 0 0 8px 0; font-size: 18px; font-weight: 600;">${escapeHtml(userName || 'Unknown User')}</p>
+            <p style="margin: 0; color: rgba(255,255,255,0.7);">${escapeHtml(userEmail)}</p>
+          </div>
+          <p style="color: rgba(255,255,255,0.8); margin-bottom: 24px;">This user is requesting access to the AnKing Globe admin panel.</p>
+          <div style="display: flex; gap: 12px;">
+            <a href="${escapeHtml(actionUrl('approve'))}" style="display: inline-block; background: #22c55e; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">✓ Approve</a>
+            <a href="${escapeHtml(actionUrl('deny'))}" style="display: inline-block; background: #ef4444; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">✕ Deny</a>
+          </div>
+        </div>
+        <p style="color: #666; font-size: 12px; margin-top: 16px; text-align: center;">AnKing Globe Notification</p>
+      </div>`,
+    });
+  }
+
+  function sendWelcomeEmail(userEmail, userName) {
+    return mailer.send({
+      to: userEmail,
+      subject: '🎉 Welcome to AnKing Globe!',
+      html: `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
+        <div style="background: linear-gradient(135deg, #1e1e2e 0%, #2d2d44 100%); border-radius: 16px; padding: 32px; color: white;">
+          <h1 style="margin: 0 0 24px 0; font-size: 24px;">🎉 You're Approved!</h1>
+          <p style="color: rgba(255,255,255,0.9); font-size: 16px; margin-bottom: 24px;">
+            Hi ${escapeHtml(userName || 'there')},<br><br>
+            Your request to access the AnKing Globe admin panel has been approved.
+          </p>
+          <a href="${SITE_URL}" style="display: inline-block; background: #9333ea; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">Open AnKing Globe →</a>
+          <p style="color: rgba(255,255,255,0.7); font-size: 14px; margin-top: 24px;">You can now add and manage member pins on the globe.</p>
+        </div>
+      </div>`,
+    });
+  }
+
+  // ============ AUTHENTICATION ============
+
+  app.post('/auth/check', async (req, res) => {
+    let user;
+    try {
+      user = await identify(req);
+    } catch {
+      return res.json({ status: 'none' });
+    }
+    try {
+      if ((await getAdmins()).includes(user.email)) return res.json({ status: 'approved', isAdmin: true });
+      const userDoc = await db.collection('users').doc(user.email).get();
+      if (!userDoc.exists) return res.json({ status: 'none' });
+      return res.json({ status: userDoc.data().status || 'pending', isAdmin: false });
+    } catch (error) {
+      log.error('Auth check error:', error.message);
+      return res.json({ status: 'error' });
+    }
+  });
+
+  app.post('/auth/request', authenticate, requestLimit, async (req, res, next) => {
+    try {
+      const { email, name, picture } = req.user;
+      if ((await getAdmins()).includes(email)) return res.json({ status: 'approved', isAdmin: true });
+
+      // Only the token's hash is stored. create() fails when the document exists, so two
+      // requests at once make one request and one email.
+      const actionToken = crypto.randomBytes(32).toString('hex');
+      const userRef = db.collection('users').doc(email);
+      try {
+        await userRef.create({
+          email,
+          username: typeof name === 'string' && name ? name.slice(0, 120) : email,
+          picture: typeof picture === 'string' && picture.length <= 1000 ? picture : '',
+          status: 'pending',
+          actionTokenHash: hashToken(actionToken),
+          requestedAt: FieldValue.serverTimestamp(),
+        });
+      } catch (error) {
+        if (error.code !== 6 && error.code !== 'already-exists') throw error;
+        const existing = await userRef.get();
+        return res.json({ status: existing.exists ? existing.data().status : 'none' });
+      }
+
+      await audit(email, 'access.request', email);
+      const emailSent = await sendAccessRequestEmail(apiBaseUrl(req), actionToken, email, name, picture);
+      res.json({ status: 'pending', emailSent });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // ============ USER MANAGEMENT (admins only) ============
+
+  app.get('/users/pending', authenticate, requireAdmin, async (req, res, next) => {
+    try {
+      const snapshot = await db.collection('users').where('status', '==', 'pending').get();
+      res.json(snapshot.docs.map(listedUser));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/users/approved', authenticate, requireAdmin, async (req, res, next) => {
+    try {
+      const snapshot = await db.collection('users').where('status', '==', 'approved').get();
+      res.json(snapshot.docs.map(listedUser));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/users/:email/approve', authenticate, requireAdmin, validEmailParam, writeLimit, async (req, res, next) => {
+    try {
+      const email = req.target;
+      const userRef = db.collection('users').doc(email);
+      const userDoc = await userRef.get();
+      if (!userDoc.exists) return res.status(404).json({ error: 'User not found' });
+
+      await userRef.update({
+        status: 'approved',
+        approvedAt: FieldValue.serverTimestamp(),
+        approvedBy: req.user.email,
+        actionTokenHash: FieldValue.delete(),
+      });
+      await audit(req.user.email, 'user.approve', email);
+      await sendWelcomeEmail(email, userDoc.data().username || email);
+      res.json({ success: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // Deny a request or revoke access: both remove the user's record
+  const removeUser = action => async (req, res, next) => {
+    try {
+      const email = req.target;
+      if ((await getAdmins()).includes(email)) return res.status(400).json({ error: 'Cannot remove an admin' });
+      await db.collection('users').doc(email).delete();
+      await audit(req.user.email, action, email);
+      res.json({ success: true });
+    } catch (error) {
+      next(error);
+    }
+  };
+  app.delete('/users/:email', authenticate, requireAdmin, validEmailParam, writeLimit, removeUser('user.delete'));
+  app.post('/users/:email/revoke', authenticate, requireAdmin, validEmailParam, writeLimit, removeUser('user.revoke'));
+
+  // ============ EMAILED APPROVE / DENY LINKS ============
+
+  // The page an emailed link opens may show a form and its own inline styles, nothing else
+  const actionPageHeaders = (req, res, next) => {
+    res.set(
+      'Content-Security-Policy',
+      "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    );
+    next();
+  };
+
+  // Where the browser goes once the action is done. Only a fixed notice type travels in the URL.
+  const finish = (res, type, status = 303) => res.redirect(status, `${SITE_URL}#notification=${type}`);
+
+  // The emailed link opens a confirmation page. Only the POST from its button
+  // changes anything, so opening the link alone approves or denies nobody.
+  app.get('/auth/email-action', actionPageHeaders, (req, res) => {
+    const action = String(req.query.action || '');
+    const email = String(req.query.email || '');
+    const token = String(req.query.token || '');
+
+    if (!isEmail(email) || !TOKEN.test(token) || !['approve', 'deny'].includes(action)) return finish(res, 'error', 302);
+
+    res.type('html').send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AnKing Globe</title>
+</head>
+<body style="font-family: system-ui, sans-serif; color: #111827; max-width: 420px; margin: 96px auto; padding: 0 24px; text-align: center;">
+  <p style="font-size: 18px;">${action === 'approve' ? 'Approve' : 'Deny'} access for <strong>${escapeHtml(email)}</strong>?</p>
+  <form method="post">
+    <input type="hidden" name="action" value="${escapeHtml(action)}">
+    <input type="hidden" name="email" value="${escapeHtml(email)}">
+    <input type="hidden" name="token" value="${escapeHtml(token)}">
+    <button type="submit" style="margin-top: 16px; padding: 12px 28px; border: 0; border-radius: 999px; background: #111827; color: #fff; font-size: 16px; cursor: pointer;">Confirm</button>
+  </form>
+</body>
+</html>`);
+  });
+
+  app.post(
+    '/auth/email-action',
+    express.urlencoded({ extended: false, limit: '4kb', parameterLimit: 10 }),
+    emailActionLimit,
+    async (req, res) => {
+      const { action, email, token } = req.body || {};
+      if (!isEmail(email) || typeof token !== 'string' || !TOKEN.test(token) || !['approve', 'deny'].includes(action)) {
+        return finish(res, 'error');
+      }
+      const userEmail = email.toLowerCase();
+      const userRef = db.collection('users').doc(userEmail);
+
+      try {
+        // Read, check and write in one transaction, so a double click acts once
+        const outcome = await db.runTransaction(async tx => {
+          const userDoc = await tx.get(userRef);
+          if (!userDoc.exists) return { type: 'error' };
+          const userData = userDoc.data();
+
+          const expected = Buffer.from(typeof userData.actionTokenHash === 'string' ? userData.actionTokenHash : '', 'hex');
+          const given = Buffer.from(hashToken(token), 'hex');
+          if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) return { type: 'error' };
+
+          // Emailed links stop working after a week; admins can still decide on the admin page
+          const requestedAt = userData.requestedAt?.toMillis?.();
+          if (!requestedAt || Date.now() - requestedAt > WEEK) return { type: 'error' };
+
+          if (userData.status !== 'pending') return { type: 'info' };
+
+          if (action === 'approve') {
+            tx.update(userRef, {
+              status: 'approved',
+              approvedAt: FieldValue.serverTimestamp(),
+              approvedBy: 'email-action',
+              actionTokenHash: FieldValue.delete(),
+            });
+          } else {
+            tx.delete(userRef);
+          }
+          return { type: 'success', username: userData.username };
+        });
+
+        if (outcome.type === 'success') {
+          await audit('email-action', action === 'approve' ? 'user.approve' : 'user.deny', userEmail);
+          if (action === 'approve') await sendWelcomeEmail(userEmail, outcome.username || userEmail);
+        }
+        return finish(res, outcome.type);
+      } catch (error) {
+        log.error('Email action error:', error.message);
+        return finish(res, 'error');
+      }
+    }
+  );
+
+  // ============ GEOCODING ============
+
+  app.get('/geocode', authenticate, requireApproved, geocodeLimit, async (req, res) => {
+    const { q } = req.query;
+    if (typeof q !== 'string' || !q.trim() || q.length > 200) return res.status(400).json({ error: 'Query required' });
+
+    try {
+      const response = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=5&addressdetails=1`,
+        { headers: { 'User-Agent': 'AnKingGlobeApp/1.0' }, signal: AbortSignal.timeout(8000) }
+      );
+      if (!response.ok) return res.json([]);
+      const data = await response.json();
+      res.json(
+        (Array.isArray(data) ? data : []).slice(0, 5).map(item => ({
+          display_name: String(item.display_name ?? ''),
+          lat: parseFloat(item.lat),
+          lng: parseFloat(item.lon),
+          type: item.type,
+          class: item.class,
+          address: item.address && typeof item.address === 'object' ? item.address : {},
+        }))
+      );
+    } catch {
+      res.json([]);
+    }
+  });
+
+  // ============ CARDS ============
+
+  app.get('/cards', async (req, res, next) => {
+    try {
+      const snapshot = await db.collection('cards').get();
+      res.json(snapshot.docs.map(publicCard));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/cards', authenticate, requireApproved, writeLimit, async (req, res, next) => {
+    try {
+      const card = cleanCard(req.body);
+      if (!card) return res.status(400).json({ error: 'Missing or invalid fields' });
+      const docRef = await db.collection('cards').add({ ...card, createdAt: FieldValue.serverTimestamp() });
+      await audit(req.user.email, 'card.create', docRef.id);
+      res.json({ id: docRef.id, ...card });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.put('/cards/:id', validId, authenticate, requireApproved, writeLimit, async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      const card = cleanCard(req.body);
+      if (!card) return res.status(400).json({ error: 'Missing or invalid fields' });
+
+      const cardRef = db.collection('cards').doc(id);
+      const existing = await cardRef.get();
+      if (!existing.exists) return res.status(404).json({ error: 'Card not found' });
+
+      await cardRef.update({ ...card, updatedAt: FieldValue.serverTimestamp() });
+      await audit(req.user.email, 'card.update', id);
+      if (existing.data().image !== card.image) await deletePhotoIfUnused(existing.data().image);
+      res.json({ id, ...card });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.delete('/cards/:id', validId, authenticate, requireApproved, writeLimit, async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      const cardRef = db.collection('cards').doc(id);
+      const existing = await cardRef.get();
+      if (!existing.exists) return res.status(404).json({ error: 'Card not found' });
+      const groups = await db.collection('groups').where('memberIds', 'array-contains', id).get();
+
+      // One batch caps at 500 writes, fine while groups stay small
+      const batch = db.batch();
+      groups.docs.forEach(group => batch.update(group.ref, { memberIds: FieldValue.arrayRemove(id) }));
+      batch.delete(cardRef);
+      await batch.commit();
+      await audit(req.user.email, 'card.delete', id);
+      await deletePhotoIfUnused(existing.data().image);
+      res.json({ success: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // ============ GROUPS ============
+
+  app.get('/groups', async (req, res, next) => {
+    try {
+      const snapshot = await db.collection('groups').orderBy('name').get();
+      res.json(snapshot.docs.map(publicGroup));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/groups', authenticate, requireApproved, writeLimit, async (req, res, next) => {
+    try {
+      const group = cleanGroup(req.body);
+      if (!group) return res.status(400).json({ error: 'Missing or invalid fields' });
+      const docRef = await db.collection('groups').add({ ...group, createdAt: FieldValue.serverTimestamp() });
+      await audit(req.user.email, 'group.create', docRef.id);
+      res.json({ id: docRef.id, ...group });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.put('/groups/:id', validId, authenticate, requireApproved, writeLimit, async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      const group = cleanGroup(req.body);
+      if (!group) return res.status(400).json({ error: 'Missing or invalid fields' });
+
+      const groupRef = db.collection('groups').doc(id);
+      if (!(await groupRef.get()).exists) return res.status(404).json({ error: 'Group not found' });
+      await groupRef.update({ ...group, updatedAt: FieldValue.serverTimestamp() });
+      await audit(req.user.email, 'group.update', id);
+      res.json({ id, ...group });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.delete('/groups/:id', validId, authenticate, requireApproved, writeLimit, async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      await db.collection('groups').doc(id).delete();
+      await audit(req.user.email, 'group.delete', id);
+      res.json({ success: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // ============ PHOTOS ============
+
+  app.post('/images/upload', authenticate, requireApproved, uploadLimit, async (req, res, next) => {
+    try {
+      const { filename, data } = req.body || {};
+      if (typeof filename !== 'string' || typeof data !== 'string' || !filename || !data) {
+        return res.status(400).json({ error: 'Filename and data required' });
+      }
+
+      const base64 = data.replace(/^data:image\/[a-z+]+;base64,/i, '');
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return res.status(400).json({ error: 'Invalid image data' });
+      const buffer = Buffer.from(base64, 'base64');
+      if (buffer.length > MAX_PHOTO_BYTES) return res.status(413).json({ error: 'Request too large' });
+
+      // The file's first bytes decide its type, not its name
+      const head = buffer.subarray(0, 12);
+      const contentType =
+        head.subarray(0, 4).toString('hex') === '89504e47' ? 'image/png'
+        : head.subarray(0, 3).toString('hex') === 'ffd8ff' ? 'image/jpeg'
+        : head.subarray(0, 4).toString('latin1') === 'RIFF' && head.subarray(8, 12).toString('latin1') === 'WEBP' ? 'image/webp'
+        : null;
+      if (!contentType) return res.status(400).json({ error: 'Only PNG, JPEG or WebP images' });
+
+      const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '').replace(/^\.+/, '').slice(-80) || 'photo';
+      const uniqueFilename = `cards/${Date.now()}_${crypto.randomBytes(4).toString('hex')}_${safeName}`;
+      const file = getBucket().file(uniqueFilename);
+
+      await file.save(buffer, {
+        metadata: { contentType, cacheControl: 'public, max-age=31536000', contentDisposition: 'inline' },
+        public: true,
+      });
+      await file.makePublic();
+      await audit(req.user.email, 'photo.upload', uniqueFilename);
+
+      res.json({ url: `https://storage.googleapis.com/${getBucket().name}/${uniqueFilename}`, filename: uniqueFilename });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/images', authenticate, requireApproved, async (req, res) => {
+    try {
+      const [files] = await getBucket().getFiles({ prefix: 'cards/' });
+      res.json(files.map(f => f.name.replace('cards/', '')).filter(Boolean));
+    } catch {
+      res.json([]);
+    }
+  });
+
+  app.get('/health', (req, res) => res.json({ status: 'ok' }));
+
+  app.use((req, res) => res.status(404).json({ error: 'Not found' }));
+
+  // Errors never reveal more than their status
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, req, res, next) => {
+    const status = err.status || err.statusCode || 500;
+    if (status >= 500) log.error('API error:', err.message);
+    const message = err instanceof HttpError ? err.message : status === 413 ? 'Request too large' : status >= 500 ? 'Server error' : 'Bad request';
+    res.status(status).json({ error: message });
+  });
+
+  return app;
+}
+
+module.exports = { createApp, escapeHtml, hashToken, isEmail, SITE_URL };

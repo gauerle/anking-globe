@@ -1,13 +1,11 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // The site reads and writes through the API, which uses the admin SDK and skips these rules.
-    // Direct access is closed, apart from reading the public cards.
-    match /cards/{cardId} {
-      allow read: if true;
-      allow write: if false;
+    // Every read and write goes through the API, which uses the admin SDK and skips these rules.
+    // The site never talks to Firestore directly, so all direct access is closed: cards, groups,
+    // users, config and the audit log alike. Public card data is served by the API's GET /cards.
+    match /{document=**} {
+      allow read, write: if false;
     }
-
-    // config, users and groups have no rule, so they are closed
   }
 }
