@@ -157,7 +157,10 @@ describe('access requests and emailed links', () => {
     const token = linkFrom(mailer.sent[0].html).searchParams.get('token');
     assert.equal(hashToken(token), stored.actionTokenHash);
     assert.equal(JSON.stringify(stored).includes(token), false);
-    assert.equal(mailer.sent[0].to, 'admin@example.com');
+    assert.deepEqual(mailer.sent[0].bcc, ['admin@example.com']);
+    assert.equal(mailer.sent[0].to, undefined);
+    assert.equal(/<img/i.test(mailer.sent[0].html), false);
+    assert.equal(stored.uid, 'uid-stranger@example.com');
 
     await call('POST', '/auth/request', { token: strangerToken });
     assert.equal(mailer.sent.length, 1);
@@ -331,25 +334,149 @@ describe('input validation', () => {
 });
 
 describe('photo uploads', () => {
-  test('a real PNG is stored under cards/ with a safe name and its sniffed type', async () => {
-    const res = await call('POST', '/images/upload', { token: editorToken, body: { filename: '../../evil name.svg.png', data: `data:image/png;base64,${PNG.toString('base64')}` } });
+  const upload = (token = editorToken, data = `data:image/png;base64,${PNG.toString('base64')}`) =>
+    call('POST', '/images/upload', { token, body: { filename: '../../evil name.svg.png', data } });
+
+  test('a new photo is kept private under drafts/ with a random name and its sniffed type', async () => {
+    const res = await upload();
     assert.equal(res.status, 200);
-    const { filename } = await res.json();
-    assert.match(filename, /^cards\/\d+_[0-9a-f]{8}_evilname\.svg\.png$/);
-    assert.equal(bucket.files.get(filename).options.metadata.contentType, 'image/png');
+    const { image } = await res.json();
+    assert.match(image, /^draft:[0-9a-f]{32}\.png$/);
+    const name = image.slice('draft:'.length);
+    const file = bucket.files.get(`drafts/${name}`);
+    assert.equal(file.public, false);
+    assert.equal(file.options.public, undefined);
+    assert.equal(file.options.metadata.contentType, 'image/png');
+    assert.equal(db.read(`uploads/${name}`).uid, 'uid-editor@example.com');
+    assert.deepEqual(await (await call('GET', '/images', { token: editorToken })).json(), []);
+  });
+
+  test('saving a card publishes its draft photo', async () => {
+    const { image } = await (await upload()).json();
+    const name = image.slice('draft:'.length);
+    const res = await call('POST', '/cards', { token: editorToken, body: card({ image }) });
+    assert.equal(res.status, 200);
+    const saved = await res.json();
+    assert.equal(saved.image, `https://storage.googleapis.com/test-bucket/cards/${name}`);
+    assert.equal(bucket.files.has(`drafts/${name}`), false);
+    assert.equal(bucket.files.get(`cards/${name}`).public, true);
+    assert.equal(db.read(`uploads/${name}`), undefined);
+    assert.deepEqual(await (await call('GET', '/images', { token: editorToken })).json(), [name]);
+  });
+
+  test("an editor cannot publish someone else's draft, or one that does not exist", async () => {
+    const { image } = await (await upload(adminToken)).json();
+    assert.equal((await call('POST', '/cards', { token: editorToken, body: card({ image }) })).status, 400);
+    assert.equal(bucket.files.get(`drafts/${image.slice(6)}`).public, false);
+    const missing = `draft:${'0'.repeat(32)}.png`;
+    assert.equal((await call('POST', '/cards', { token: editorToken, body: card({ image: missing }) })).status, 400);
+    assert.equal((await call('POST', '/cards', { token: editorToken, body: card({ image: 'draft:../x.png' }) })).status, 400);
+  });
+
+  test('drafts nobody saved are removed after a day', async () => {
+    const old = 'a'.repeat(32) + '.png';
+    bucket.files.set(`drafts/${old}`, { buffer: PNG, options: {}, public: false });
+    db.put(`uploads/${old}`, { uid: 'uid-editor@example.com', at: timestamp(Date.now() - 2 * 24 * 60 * 60 * 1000) });
+    await upload();
+    assert.equal(bucket.files.has(`drafts/${old}`), false);
+    assert.equal(db.read(`uploads/${old}`), undefined);
   });
 
   test('anything that is not PNG, JPEG or WebP is refused, whatever its name says', async () => {
     for (const data of [Buffer.from('<svg onload=alert(1)>').toString('base64'), Buffer.from('<html>').toString('base64')]) {
-      assert.equal((await call('POST', '/images/upload', { token: editorToken, body: { filename: 'a.png', data } })).status, 400);
+      assert.equal((await upload(editorToken, data)).status, 400);
     }
-    assert.equal((await call('POST', '/images/upload', { token: editorToken, body: { filename: 'a.png', data: 'not base64!!' } })).status, 400);
+    assert.equal((await upload(editorToken, 'not base64!!')).status, 400);
     assert.equal(bucket.files.size, 0);
   });
 
   test('a decoded photo over 5 MB is refused', async () => {
     const big = Buffer.concat([PNG, Buffer.alloc(5 * 1024 * 1024)]);
-    assert.equal((await call('POST', '/images/upload', { token: editorToken, body: { filename: 'a.png', data: big.toString('base64') } })).status, 413);
+    assert.equal((await upload(editorToken, big.toString('base64'))).status, 413);
+  });
+});
+
+describe('accounts', () => {
+  test('a record made by another Google account with the same email gives no access', async () => {
+    db.put('users/editor@example.com', { email: 'editor@example.com', status: 'approved', uid: 'someone-else' });
+    assert.equal((await call('POST', '/cards', { token: editorToken, body: card() })).status, 403);
+    assert.deepEqual(await (await call('POST', '/auth/check', { token: editorToken })).json(), { status: 'none' });
+    assert.deepEqual(await (await call('POST', '/auth/request', { token: editorToken })).json(), { status: 'none' });
+  });
+
+  test('a record from before accounts were recorded takes the first account that uses it', async () => {
+    assert.equal((await call('POST', '/cards', { token: editorToken, body: card() })).status, 200);
+    assert.equal(db.read('users/editor@example.com').uid, 'uid-editor@example.com');
+  });
+
+  test('when adminUids is set, an admin must match both email and account', async () => {
+    db.put('config/settings', { adminEmails: ['admin@example.com'], adminUids: ['another-account'] });
+    assert.equal((await call('GET', '/users/pending', { token: adminToken })).status, 403);
+    db.put('config/settings', { adminEmails: ['admin@example.com'], adminUids: ['uid-admin@example.com'] });
+    assert.equal((await call('GET', '/users/pending', { token: adminToken })).status, 200);
+  });
+
+  test('the audit log records the account as well as the email', async () => {
+    await call('POST', '/cards', { token: editorToken, body: card() });
+    const entry = [...db.store.entries()].find(([key]) => key.startsWith('auditLog/'))[1];
+    assert.equal(entry.actor, 'editor@example.com');
+    assert.equal(entry.actorUid, 'uid-editor@example.com');
+  });
+});
+
+describe('geocoding', () => {
+  let lookups;
+  const fakeFetch = async url => {
+    lookups.push({ url, at: Date.now() });
+    return { ok: true, json: async () => [{ display_name: 'London', lat: '51.5', lon: '-0.12', address: { city: 'London' } }] };
+  };
+  beforeEach(async () => {
+    lookups = [];
+    await new Promise(resolve => server.close(resolve));
+    await start({ fetch: fakeFetch, geocodeGapMs: 200 });
+  });
+
+  test('repeated searches are answered from the cache', async () => {
+    for (const q of ['London', ' london ', 'LONDON']) {
+      const res = await call('GET', `/geocode?q=${encodeURIComponent(q)}`, { token: editorToken });
+      assert.equal((await res.json())[0].display_name, 'London');
+    }
+    assert.equal(lookups.length, 1);
+  });
+
+  test('lookups to the provider are spaced out, however many arrive at once', async () => {
+    await Promise.all(['Paris', 'Rome', 'Oslo'].map(q => call('GET', `/geocode?q=${q}`, { token: editorToken })));
+    assert.equal(lookups.length, 3);
+    const times = lookups.map(l => l.at).sort((a, b) => a - b);
+    assert.ok(times[1] - times[0] >= 190 && times[2] - times[1] >= 190, times.join(','));
+  });
+
+  test('queries shorter than three letters are refused', async () => {
+    assert.equal((await call('GET', '/geocode?q=ab', { token: editorToken })).status, 400);
+    assert.equal(lookups.length, 0);
+  });
+});
+
+describe('public lists', () => {
+  test('anonymous readers get a short-lived copy; a signed-in editor and any write refresh it', async () => {
+    db.put('cards/aaa', card());
+    assert.equal((await (await call('GET', '/cards')).json()).length, 1);
+    db.put('cards/bbb', card());
+    assert.equal((await (await call('GET', '/cards')).json()).length, 1);
+    assert.equal((await (await call('GET', '/cards', { token: editorToken })).json()).length, 2);
+
+    db.put('groups/g1', { name: 'A', color: '#000000', memberIds: [] });
+    assert.equal((await (await call('GET', '/groups')).json()).length, 1);
+    db.put('groups/g2', { name: 'B', color: '#000000', memberIds: [] });
+    await call('POST', '/groups', { token: editorToken, body: { name: 'C' } });
+    assert.equal((await (await call('GET', '/groups')).json()).length, 3);
+  });
+
+  test('a bogus token does not bypass the copy', async () => {
+    db.put('cards/aaa', card());
+    await call('GET', '/cards');
+    db.put('cards/bbb', card());
+    assert.equal((await (await call('GET', '/cards', { token: 'nonsense' })).json()).length, 1);
   });
 });
 

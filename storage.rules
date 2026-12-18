@@ -2,7 +2,7 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
     // Card photos are public to read, one file at a time: the folder cannot be listed.
-    // (The site loads them from storage.googleapis.com, where each file is made public on upload.)
+    // (The site loads them from storage.googleapis.com, where each file is made public once a saved card uses it.)
     match /cards/{filename} {
       allow get: if true;
       // Uploads go through the API, which checks approval and the file's type

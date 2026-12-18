@@ -15,7 +15,7 @@ const emailPassSecret = defineSecret('EMAIL_PASS');
 
 // Sends one email and reports whether it went. Never throws.
 const mailer = {
-  async send({ to, subject, html }) {
+  async send({ to, bcc, subject, html }) {
     const user = emailUserSecret.value();
     const pass = emailPassSecret.value();
     if (!user || !pass) {
@@ -29,7 +29,7 @@ const mailer = {
         secure: true,
         auth: { user, pass },
       });
-      await transporter.sendMail({ from: `"AnKing Globe" <${user}>`, to, subject, html });
+      await transporter.sendMail({ from: `"AnKing Globe" <${user}>`, to, bcc, subject, html });
       return true;
     } catch (error) {
       console.error('Email send failed:', error.message);

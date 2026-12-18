@@ -86,6 +86,7 @@ function createDb() {
             if (op === '==') return v === value;
             if (op === 'in') return value.includes(v);
             if (op === 'array-contains') return Array.isArray(v) && v.includes(value);
+            if (op === '<') return v?.toMillis?.() < value.getTime();
             throw new Error(`fake: unsupported op ${op}`);
           })
         );
@@ -176,7 +177,13 @@ function createBucket() {
       async makePublic() {
         files.get(name).public = true;
       },
-      async delete() {
+      async delete(options = {}) {
+        if (!files.has(name) && !options.ignoreNotFound) throw Object.assign(new Error('No such object'), { code: 404 });
+        files.delete(name);
+      },
+      async move(destination) {
+        if (!files.has(name)) throw Object.assign(new Error('No such object'), { code: 404 });
+        files.set(destination, files.get(name));
         files.delete(name);
       },
     }),

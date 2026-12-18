@@ -10,7 +10,10 @@ const SITE_ORIGIN = 'https://gauerle.github.io';
 const DEV_ORIGINS = ['http://localhost:5173', 'http://localhost:3000'];
 
 const WEEK = 7 * 24 * 60 * 60 * 1000;
+const DAY = 24 * 60 * 60 * 1000;
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+// Public lists are kept this long in each instance's memory, so page views do not each read the database
+const LIST_TTL = 30 * 1000;
 
 // Firestore auto ids are 20 letters and digits
 const DOC_ID = /^[A-Za-z0-9]{1,64}$/;
@@ -18,6 +21,9 @@ const DOC_ID = /^[A-Za-z0-9]{1,64}$/;
 const PHOTO_NAME = /^(?!\.{1,2}$)[\w.-]{1,200}$/;
 const EMAIL = /^[^\s@/\\]{1,64}@[^\s@/\\]{1,190}\.[^\s@/\\]{1,63}$/;
 const TOKEN = /^[0-9a-f]{64}$/;
+// An uploaded photo waits under drafts/ with a random name until a saved card uses it
+const DRAFT_REF = /^draft:[0-9a-f]{32}\.(png|jpg|webp)$/;
+const PHOTO_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -52,7 +58,17 @@ function isEmail(value) {
   return typeof value === 'string' && value.length <= 254 && EMAIL.test(value);
 }
 
-function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log = console }) {
+function createApp({
+  auth,
+  db,
+  bucket,
+  FieldValue,
+  mailer,
+  emulator = false,
+  log = console,
+  fetch: fetchImpl = globalThis.fetch,
+  geocodeGapMs = 1100,
+}) {
   const app = express();
   // The bucket is looked up on first use, since deploy tooling loads this file without one
   const getBucket = typeof bucket === 'function' ? bucket : () => bucket;
@@ -114,21 +130,45 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
 
   // ============ HELPERS ============
 
-  async function getAdmins() {
+  // config/settings holds adminEmails and, optionally, adminUids. When adminUids is set, an admin
+  // must match both, so an email address that later passes to another Google account is not enough.
+  async function getSettings() {
     try {
       const doc = await db.collection('config').doc('settings').get();
-      const list = doc.exists ? doc.data().adminEmails : null;
-      return Array.isArray(list) ? list.filter(e => typeof e === 'string').map(e => e.toLowerCase()) : [];
+      const data = doc.exists ? doc.data() : {};
+      const strings = list => (Array.isArray(list) ? list.filter(e => typeof e === 'string') : []);
+      return { emails: strings(data.adminEmails).map(e => e.toLowerCase()), uids: strings(data.adminUids) };
     } catch (error) {
       log.error('Admin list error:', error.message);
-      return [];
+      return { emails: [], uids: [] };
     }
   }
 
-  // Records who did what. A failure here never blocks the request.
-  async function audit(actor, action, target) {
+  const getAdmins = async () => (await getSettings()).emails;
+
+  async function isAdmin(user) {
+    const { emails, uids } = await getSettings();
+    return emails.includes(user.email) && (uids.length === 0 || uids.includes(user.uid));
+  }
+
+  // A user's record belongs to the Google account that asked for access. A record made before
+  // accounts were recorded takes the first account that uses it.
+  async function ownsRecord(userDoc, user) {
+    const recorded = userDoc.data().uid;
+    if (typeof recorded === 'string' && recorded) return recorded === user.uid;
     try {
-      await db.collection('auditLog').add({ actor, action, target: String(target ?? ''), at: FieldValue.serverTimestamp() });
+      await userDoc.ref.update({ uid: user.uid });
+    } catch (error) {
+      log.error('Account link error:', error.message);
+    }
+    return true;
+  }
+
+  // Records who did what. A failure here never blocks the request.
+  async function audit(who, action, target) {
+    const actor = typeof who === 'string' ? { actor: who } : { actor: who.email, actorUid: who.uid };
+    try {
+      await db.collection('auditLog').add({ ...actor, action, target: String(target ?? ''), at: FieldValue.serverTimestamp() });
     } catch (error) {
       log.error('Audit log error:', error.message);
     }
@@ -166,10 +206,9 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
   // Admins, and users an admin approved
   const requireApproved = async (req, res, next) => {
     try {
-      const { email } = req.user;
-      if ((await getAdmins()).includes(email)) return next();
-      const userDoc = await db.collection('users').doc(email).get();
-      if (userDoc.exists && userDoc.data().status === 'approved') return next();
+      if (await isAdmin(req.user)) return next();
+      const userDoc = await db.collection('users').doc(req.user.email).get();
+      if (userDoc.exists && userDoc.data().status === 'approved' && (await ownsRecord(userDoc, req.user))) return next();
       return res.status(403).json({ error: 'Forbidden' });
     } catch (error) {
       next(error);
@@ -178,7 +217,7 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
 
   const requireAdmin = async (req, res, next) => {
     try {
-      if ((await getAdmins()).includes(req.user.email)) return next();
+      if (await isAdmin(req.user)) return next();
       return res.status(403).json({ error: 'Admin only' });
     } catch (error) {
       next(error);
@@ -216,7 +255,7 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
     if (!isText(name, 120) || !name.trim() || !isText(location, 200) || !location.trim()) return null;
     if (!isText(title, 120) || !isText(university, 200)) return null;
     if (!(Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) return null;
-    if (!isText(image, 300) || photoName(image) === null) return null;
+    if (!isText(image, 300) || (photoName(image) === null && !DRAFT_REF.test(image))) return null;
     return { name: name.trim(), title, university, location, lat, lng, image };
   }
 
@@ -245,6 +284,46 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
     return { id: doc.id, email: d.email, username: d.username, picture: d.picture, status: d.status, requestedAt: d.requestedAt ?? null, approvedAt: d.approvedAt ?? null };
   };
 
+  // A card that names a draft photo publishes it: the file moves to cards/ and becomes readable.
+  // Only the editor who uploaded a draft can use it.
+  async function publishDraft(image, user) {
+    if (!DRAFT_REF.test(image)) return image;
+    const name = image.slice('draft:'.length);
+    const uploadRef = db.collection('uploads').doc(name);
+    const upload = await uploadRef.get();
+    if (!upload.exists || upload.data().uid !== user.uid) throw new HttpError(400, 'Photo not found, upload it again');
+    await getBucket().file(`drafts/${name}`).move(`cards/${name}`);
+    await getBucket().file(`cards/${name}`).makePublic();
+    await uploadRef.delete();
+    return photosUrl() + name;
+  }
+
+  // Drafts nobody saved are removed after a day, a few at a time as new photos arrive
+  async function removeStaleDrafts() {
+    try {
+      const stale = await db.collection('uploads').where('at', '<', new Date(Date.now() - DAY)).limit(10).get();
+      for (const doc of stale.docs) {
+        await getBucket().file(`drafts/${doc.id}`).delete({ ignoreNotFound: true });
+        await doc.ref.delete();
+      }
+    } catch (error) {
+      log.error('Draft cleanup error:', error.message);
+    }
+  }
+
+  // The public card and group lists, kept briefly in memory. A signed-in editor always reads fresh data.
+  const lists = new Map();
+  const forget = (...names) => names.forEach(name => lists.delete(name));
+  async function readList(req, name, load) {
+    let fresh = false;
+    if (req.headers.authorization) fresh = await identify(req).then(() => true, () => false);
+    const cached = lists.get(name);
+    if (!fresh && cached && Date.now() - cached.at < LIST_TTL) return cached.body;
+    const body = await load();
+    lists.set(name, { at: Date.now(), body });
+    return body;
+  }
+
   // Removes a photo from the bucket once no card shows it
   async function deletePhotoIfUnused(image) {
     try {
@@ -264,7 +343,7 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
     return `${req.protocol}://${host}${prefix}`;
   }
 
-  async function sendAccessRequestEmail(baseUrl, actionToken, userEmail, userName, userPicture) {
+  async function sendAccessRequestEmail(baseUrl, actionToken, userEmail, userName) {
     const admins = await getAdmins();
     if (admins.length === 0) {
       log.log('No admin emails configured');
@@ -273,15 +352,15 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
 
     const actionUrl = action => `${baseUrl}/auth/email-action?` + new URLSearchParams({ action, email: userEmail, token: actionToken }).toString();
 
+    // Blind copies, so no admin learns the others' addresses
     return mailer.send({
-      to: admins.join(','),
+      bcc: admins,
       subject: `🌍 New Access Request: ${userName || userEmail}`,
       html: `
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
         <div style="background: linear-gradient(135deg, #1e1e2e 0%, #2d2d44 100%); border-radius: 16px; padding: 32px; color: white;">
           <h1 style="margin: 0 0 24px 0; font-size: 24px;">🌍 New Access Request</h1>
           <div style="background: rgba(255,255,255,0.1); border-radius: 12px; padding: 20px; margin-bottom: 24px;">
-            ${userPicture ? `<img src="${escapeHtml(userPicture)}" alt="" style="width: 64px; height: 64px; border-radius: 50%; margin-bottom: 12px;">` : ''}
             <p style="margin: 0 0 8px 0; font-size: 18px; font-weight: 600;">${escapeHtml(userName || 'Unknown User')}</p>
             <p style="margin: 0; color: rgba(255,255,255,0.7);">${escapeHtml(userEmail)}</p>
           </div>
@@ -325,9 +404,9 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
       return res.json({ status: 'none' });
     }
     try {
-      if ((await getAdmins()).includes(user.email)) return res.json({ status: 'approved', isAdmin: true });
+      if (await isAdmin(user)) return res.json({ status: 'approved', isAdmin: true });
       const userDoc = await db.collection('users').doc(user.email).get();
-      if (!userDoc.exists) return res.json({ status: 'none' });
+      if (!userDoc.exists || !(await ownsRecord(userDoc, user))) return res.json({ status: 'none' });
       return res.json({ status: userDoc.data().status || 'pending', isAdmin: false });
     } catch (error) {
       log.error('Auth check error:', error.message);
@@ -337,8 +416,8 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
 
   app.post('/auth/request', authenticate, requestLimit, async (req, res, next) => {
     try {
-      const { email, name, picture } = req.user;
-      if ((await getAdmins()).includes(email)) return res.json({ status: 'approved', isAdmin: true });
+      const { uid, email, name, picture } = req.user;
+      if (await isAdmin(req.user)) return res.json({ status: 'approved', isAdmin: true });
 
       // Only the token's hash is stored. create() fails when the document exists, so two
       // requests at once make one request and one email.
@@ -346,6 +425,7 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
       const userRef = db.collection('users').doc(email);
       try {
         await userRef.create({
+          uid,
           email,
           username: typeof name === 'string' && name ? name.slice(0, 120) : email,
           picture: typeof picture === 'string' && picture.length <= 1000 ? picture : '',
@@ -356,11 +436,12 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
       } catch (error) {
         if (error.code !== 6 && error.code !== 'already-exists') throw error;
         const existing = await userRef.get();
-        return res.json({ status: existing.exists ? existing.data().status : 'none' });
+        if (!existing.exists || !(await ownsRecord(existing, req.user))) return res.json({ status: 'none' });
+        return res.json({ status: existing.data().status });
       }
 
-      await audit(email, 'access.request', email);
-      const emailSent = await sendAccessRequestEmail(apiBaseUrl(req), actionToken, email, name, picture);
+      await audit(req.user, 'access.request', email);
+      const emailSent = await sendAccessRequestEmail(apiBaseUrl(req), actionToken, email, name);
       res.json({ status: 'pending', emailSent });
     } catch (error) {
       next(error);
@@ -398,9 +479,10 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
         status: 'approved',
         approvedAt: FieldValue.serverTimestamp(),
         approvedBy: req.user.email,
+        approvedByUid: req.user.uid,
         actionTokenHash: FieldValue.delete(),
       });
-      await audit(req.user.email, 'user.approve', email);
+      await audit(req.user, 'user.approve', email);
       await sendWelcomeEmail(email, userDoc.data().username || email);
       res.json({ success: true });
     } catch (error) {
@@ -414,7 +496,7 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
       const email = req.target;
       if ((await getAdmins()).includes(email)) return res.status(400).json({ error: 'Cannot remove an admin' });
       await db.collection('users').doc(email).delete();
-      await audit(req.user.email, action, email);
+      await audit(req.user, action, email);
       res.json({ success: true });
     } catch (error) {
       next(error);
@@ -521,28 +603,50 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
 
   // ============ GEOCODING ============
 
-  app.get('/geocode', authenticate, requireApproved, geocodeLimit, async (req, res) => {
-    const { q } = req.query;
-    if (typeof q !== 'string' || !q.trim() || q.length > 200) return res.status(400).json({ error: 'Query required' });
+  // OpenStreetMap's Nominatim allows one request a second per application and no type-ahead
+  // (operations.osmfoundation.org/policies/nominatim). The site searches only when asked; here every
+  // lookup waits its turn and repeated searches come from a cache.
+  const geocodeCache = new Map();
+  const GEOCODE_CACHE_SIZE = 500;
+  let nextLookup = 0;
 
+  async function lookUp(query) {
+    const wait = Math.max(0, nextLookup - Date.now());
+    if (wait > 5000) throw new HttpError(503, 'Search is busy, try again shortly');
+    nextLookup = Math.max(Date.now(), nextLookup) + geocodeGapMs;
+    if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+
+    const response = await fetchImpl(
+      `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=5&addressdetails=1`,
+      { headers: { 'User-Agent': `AnKingGlobe/1.0 (+${SITE_URL})`, Referer: SITE_URL }, signal: AbortSignal.timeout(8000) }
+    );
+    if (!response.ok) return null;
+    const data = await response.json();
+    return (Array.isArray(data) ? data : []).slice(0, 5).map(item => ({
+      display_name: String(item.display_name ?? ''),
+      lat: parseFloat(item.lat),
+      lng: parseFloat(item.lon),
+      type: item.type,
+      class: item.class,
+      address: item.address && typeof item.address === 'object' ? item.address : {},
+    }));
+  }
+
+  app.get('/geocode', authenticate, requireApproved, geocodeLimit, async (req, res, next) => {
+    const { q } = req.query;
+    if (typeof q !== 'string' || q.trim().length < 3 || q.length > 200) return res.status(400).json({ error: 'Query required' });
+    const key = q.trim().toLowerCase().replace(/\s+/g, ' ');
+
+    const cached = geocodeCache.get(key);
+    if (cached && Date.now() - cached.at < DAY) return res.json(cached.results);
     try {
-      const response = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=5&addressdetails=1`,
-        { headers: { 'User-Agent': 'AnKingGlobeApp/1.0' }, signal: AbortSignal.timeout(8000) }
-      );
-      if (!response.ok) return res.json([]);
-      const data = await response.json();
-      res.json(
-        (Array.isArray(data) ? data : []).slice(0, 5).map(item => ({
-          display_name: String(item.display_name ?? ''),
-          lat: parseFloat(item.lat),
-          lng: parseFloat(item.lon),
-          type: item.type,
-          class: item.class,
-          address: item.address && typeof item.address === 'object' ? item.address : {},
-        }))
-      );
-    } catch {
+      const results = await lookUp(key);
+      if (!results) return res.json([]);
+      if (geocodeCache.size >= GEOCODE_CACHE_SIZE) geocodeCache.delete(geocodeCache.keys().next().value);
+      geocodeCache.set(key, { at: Date.now(), results });
+      res.json(results);
+    } catch (error) {
+      if (error instanceof HttpError) return next(error);
       res.json([]);
     }
   });
@@ -551,8 +655,7 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
 
   app.get('/cards', async (req, res, next) => {
     try {
-      const snapshot = await db.collection('cards').get();
-      res.json(snapshot.docs.map(publicCard));
+      res.json(await readList(req, 'cards', async () => (await db.collection('cards').get()).docs.map(publicCard)));
     } catch (error) {
       next(error);
     }
@@ -562,8 +665,10 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
     try {
       const card = cleanCard(req.body);
       if (!card) return res.status(400).json({ error: 'Missing or invalid fields' });
+      card.image = await publishDraft(card.image, req.user);
       const docRef = await db.collection('cards').add({ ...card, createdAt: FieldValue.serverTimestamp() });
-      await audit(req.user.email, 'card.create', docRef.id);
+      forget('cards');
+      await audit(req.user, 'card.create', docRef.id);
       res.json({ id: docRef.id, ...card });
     } catch (error) {
       next(error);
@@ -580,8 +685,10 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
       const existing = await cardRef.get();
       if (!existing.exists) return res.status(404).json({ error: 'Card not found' });
 
+      card.image = await publishDraft(card.image, req.user);
       await cardRef.update({ ...card, updatedAt: FieldValue.serverTimestamp() });
-      await audit(req.user.email, 'card.update', id);
+      forget('cards');
+      await audit(req.user, 'card.update', id);
       if (existing.data().image !== card.image) await deletePhotoIfUnused(existing.data().image);
       res.json({ id, ...card });
     } catch (error) {
@@ -602,7 +709,8 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
       groups.docs.forEach(group => batch.update(group.ref, { memberIds: FieldValue.arrayRemove(id) }));
       batch.delete(cardRef);
       await batch.commit();
-      await audit(req.user.email, 'card.delete', id);
+      forget('cards', 'groups');
+      await audit(req.user, 'card.delete', id);
       await deletePhotoIfUnused(existing.data().image);
       res.json({ success: true });
     } catch (error) {
@@ -614,8 +722,7 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
 
   app.get('/groups', async (req, res, next) => {
     try {
-      const snapshot = await db.collection('groups').orderBy('name').get();
-      res.json(snapshot.docs.map(publicGroup));
+      res.json(await readList(req, 'groups', async () => (await db.collection('groups').orderBy('name').get()).docs.map(publicGroup)));
     } catch (error) {
       next(error);
     }
@@ -626,7 +733,8 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
       const group = cleanGroup(req.body);
       if (!group) return res.status(400).json({ error: 'Missing or invalid fields' });
       const docRef = await db.collection('groups').add({ ...group, createdAt: FieldValue.serverTimestamp() });
-      await audit(req.user.email, 'group.create', docRef.id);
+      forget('groups');
+      await audit(req.user, 'group.create', docRef.id);
       res.json({ id: docRef.id, ...group });
     } catch (error) {
       next(error);
@@ -642,7 +750,8 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
       const groupRef = db.collection('groups').doc(id);
       if (!(await groupRef.get()).exists) return res.status(404).json({ error: 'Group not found' });
       await groupRef.update({ ...group, updatedAt: FieldValue.serverTimestamp() });
-      await audit(req.user.email, 'group.update', id);
+      forget('groups');
+      await audit(req.user, 'group.update', id);
       res.json({ id, ...group });
     } catch (error) {
       next(error);
@@ -653,7 +762,8 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
     try {
       const { id } = req.params;
       await db.collection('groups').doc(id).delete();
-      await audit(req.user.email, 'group.delete', id);
+      forget('groups');
+      await audit(req.user, 'group.delete', id);
       res.json({ success: true });
     } catch (error) {
       next(error);
@@ -662,12 +772,12 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
 
   // ============ PHOTOS ============
 
+  // A new photo is stored privately under drafts/ with a random name. It becomes public only
+  // when a saved card uses it, so a photo picked by mistake is never published.
   app.post('/images/upload', authenticate, requireApproved, uploadLimit, async (req, res, next) => {
     try {
-      const { filename, data } = req.body || {};
-      if (typeof filename !== 'string' || typeof data !== 'string' || !filename || !data) {
-        return res.status(400).json({ error: 'Filename and data required' });
-      }
+      const { data } = req.body || {};
+      if (typeof data !== 'string' || !data) return res.status(400).json({ error: 'Image data required' });
 
       const base64 = data.replace(/^data:image\/[a-z+]+;base64,/i, '');
       if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return res.status(400).json({ error: 'Invalid image data' });
@@ -683,27 +793,26 @@ function createApp({ auth, db, bucket, FieldValue, mailer, emulator = false, log
         : null;
       if (!contentType) return res.status(400).json({ error: 'Only PNG, JPEG or WebP images' });
 
-      const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '').replace(/^\.+/, '').slice(-80) || 'photo';
-      const uniqueFilename = `cards/${Date.now()}_${crypto.randomBytes(4).toString('hex')}_${safeName}`;
-      const file = getBucket().file(uniqueFilename);
-
-      await file.save(buffer, {
+      const name = `${crypto.randomBytes(16).toString('hex')}.${PHOTO_TYPES[contentType]}`;
+      await getBucket().file(`drafts/${name}`).save(buffer, {
         metadata: { contentType, cacheControl: 'public, max-age=31536000', contentDisposition: 'inline' },
-        public: true,
+        resumable: false,
       });
-      await file.makePublic();
-      await audit(req.user.email, 'photo.upload', uniqueFilename);
+      await db.collection('uploads').doc(name).set({ uid: req.user.uid, at: FieldValue.serverTimestamp() });
+      await audit(req.user, 'photo.upload', name);
+      await removeStaleDrafts();
 
-      res.json({ url: `https://storage.googleapis.com/${getBucket().name}/${uniqueFilename}`, filename: uniqueFilename });
+      res.json({ image: `draft:${name}` });
     } catch (error) {
       next(error);
     }
   });
 
+  // Published photos only, and at most one page of them
   app.get('/images', authenticate, requireApproved, async (req, res) => {
     try {
-      const [files] = await getBucket().getFiles({ prefix: 'cards/' });
-      res.json(files.map(f => f.name.replace('cards/', '')).filter(Boolean));
+      const [files] = await getBucket().getFiles({ prefix: 'cards/', maxResults: 500, autoPaginate: false });
+      res.json(files.map(f => f.name.slice('cards/'.length)).filter(name => PHOTO_NAME.test(name)));
     } catch {
       res.json([]);
     }
