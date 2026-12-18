@@ -13,14 +13,19 @@ What has been done, what needs a repository or project owner, and what to repeat
 - [x] User lists return named fields only
 - [x] Access requests created atomically (one request, one email); emailed links checked inside a transaction, expire after 7 days, never act on a GET
 - [x] After an emailed action the browser is redirected with a fixed notice type only
-- [x] Photo uploads: type judged by bytes, base64 checked, 5 MB cap, random unique names
+- [x] Photo uploads: type judged by bytes, base64 checked, 5 MB cap, random names that keep nothing of the original file name
+- [x] A new photo stays private under `drafts/` until a saved card uses it; only its uploader can publish it; unsaved drafts are removed after a day
+- [x] Users' records are tied to the Google account that requested access, not only to the email address; admins can be tied the same way with `adminUids`
+- [x] Geocoding follows the provider's policy: search on request only, one lookup a second per instance, results cached, attribution shown
+- [x] Public card and group lists kept for 30 seconds per instance; signed-in editors always read fresh data
+- [x] Access-request emails go to admins as blind copies and carry no profile picture; the audit log records account ids
 - [x] Per-user rate limits: access requests, writes, uploads, geocoding, emailed-link confirmations
 - [x] Security headers via helmet: CSP `default-src 'none'`, HSTS, nosniff, `frame-ancestors 'none'`, `no-referrer`, `Cache-Control: no-store`
 - [x] CORS: exact site origin only, no credentials; local dev origins only in the emulator
 - [x] Audit log of access and content changes in `auditLog`
 - [x] Generic error responses; JSON 404
 - [x] Dependencies updated (`firebase-admin` 14, `firebase-functions` 7.4, `nodemailer` 10); `node-fetch` replaced by Node's built-in `fetch`; `npm audit` clean
-- [x] 41 security regression tests (`cd functions && npm test`)
+- [x] 53 security regression tests (`cd functions && npm test`)
 
 ### Site
 - [x] Content-Security-Policy meta tag with hashed inline scripts, generated at build time (`vite.config.js`)
@@ -29,10 +34,12 @@ What has been done, what needs a repository or project owner, and what to repeat
 - [x] Admin page cleans everything the API returns before showing it
 - [x] Unused Firebase Storage SDK removed from the bundle
 - [x] Dependencies updated (`firebase` 13, `vite` 8); `npm audit` clean; source maps off
+- [x] Admin page clears everything on sign-out or account change, and treats a failed request as a failure
+- [x] `npm run deploy` refuses to publish any file that is not part of the repository (`scripts/check-release.mjs`), also run in CI
 
 ### Firebase rules
 - [x] Firestore: all direct access closed (the site only uses the API)
-- [x] Storage: `cards/` readable one file at a time; everything else closed
+- [x] Storage: `cards/` readable one file at a time; everything else, `drafts/` included, closed
 
 ### CI/CD
 - [x] `.github/workflows/security.yml`: tests, build, `npm audit`, gitleaks over full history, CodeQL; read-only token; actions pinned to SHAs; no `pull_request_target`
@@ -51,6 +58,7 @@ What has been done, what needs a repository or project owner, and what to repeat
 - [ ] **Cloud Storage:** confirm the bucket has no public listing permission
 - [ ] **Firestore:** turn on point-in-time recovery or scheduled exports, and test a restore once
 - [ ] **Cloud Logging:** add an alert on repeated 401/403/429 responses from the API
+- [ ] **Firestore `config/settings`:** add `adminUids` (each admin's Firebase Authentication user id) so an admin must match both email and account
 - [ ] **Deploy:** after deploying the new rules, API and site, sign in to the admin page once to confirm Google sign-in works under the new CSP
 
 ## Recurring

@@ -36,6 +36,8 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
+      - name: Release contents
+        run: node scripts/check-release.mjs
       - name: Audit
         run: npm audit --audit-level=high
 

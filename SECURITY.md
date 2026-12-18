@@ -22,7 +22,7 @@ A useful report says what the issue is, where it is (file and line, or route), w
 | Site | React + three.js, built by Vite, served by GitHub Pages | Public. Holds no secrets. The Firebase web config in `src/config/firebase.js` is public by design. |
 | API | One Express app (`functions/app.js`) on Cloud Functions v2 / Cloud Run | The only thing that reads or writes data. |
 | Data | Firestore (`cards`, `groups`, `users`, `config`, `auditLog`) | Closed to direct access by `firestore.rules`; only the API's admin SDK reaches it. |
-| Photos | Cloud Storage, `cards/` folder | Public to read one file at a time; written only by the API. |
+| Photos | Cloud Storage, `cards/` folder (`drafts/` before a card uses them) | `cards/` is public to read one file at a time; `drafts/` is private; both written only by the API. |
 | Email | Gmail SMTP, credentials in Firebase Secret Manager | Never in the repository. |
 
 ### Who can do what
@@ -32,13 +32,13 @@ A useful report says what the issue is, where it is (file and line, or route), w
 | Visitor | Anyone | Read the public card and group lists |
 | Requester | Signs in with Google | Ask for access; see their own request status |
 | Editor | An admin approves the request (admin page or emailed link) | Add, edit and delete cards, groups and photos |
-| Admin | Email listed in Firestore `config/settings.adminEmails` (changed only in the Firebase console) | Everything an editor can, plus approve, deny and revoke users |
+| Admin | Email listed in Firestore `config/settings.adminEmails`, and, when `adminUids` is set, a matching account id (changed only in the Firebase console) | Everything an editor can, plus approve, deny and revoke users |
 
 Every check happens in the API on every request. The site hiding a button is never the control.
 
 - **Sign-in:** the API verifies the Firebase ID token, including revocation, and accepts only Google sign-in with a verified email.
 - **Emailed approve/deny links:** each carries a random 256-bit token. Only its SHA-256 hash is stored. It works once, expires after 7 days, and only acts after a POST from the confirmation page, so opening the link alone changes nothing.
-- **Input:** every field is type, length and format checked, and only known fields are stored or returned. Photos are accepted only as PNG, JPEG or WebP, judged by their bytes, up to 5 MB.
+- **Input:** every field is type, length and format checked, and only known fields are stored or returned. Photos are accepted only as PNG, JPEG or WebP, judged by their bytes, up to 5 MB, and stay private until a saved card uses them. An editor's access belongs to the Google account that requested it.
 - **Abuse:** per-user rate limits on requests, writes, uploads and geocoding, a body size limit, and a cap on running instances.
 - **Browser:** the API sends strict security headers (CSP, HSTS, nosniff, no framing, no caching). The site ships a Content-Security-Policy, and the admin page refuses to run inside another site's frame.
 - **Audit:** every access request, approval, denial, revocation and content change is written to the `auditLog` collection with who did it.

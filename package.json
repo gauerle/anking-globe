@@ -7,8 +7,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "deploy": "npm run build && gh-pages -d dist",
-    "test": "node --test 'src/utils/*.test.js'"
+    "deploy": "npm run build && node scripts/check-release.mjs && gh-pages -d dist",
+    "test": "node --test 'src/utils/*.test.js'",
+    "check-release": "node scripts/check-release.mjs"
   },
   "dependencies": {
     "firebase": "^13.5.1",
