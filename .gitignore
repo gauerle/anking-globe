@@ -49,3 +49,6 @@ Thumbs.db
 
 # Cut-out member photos stay on the machine that makes them
 public/cutouts/
+
+# Kept privately, off the public repository
+HARDENING_CHECKLIST.md
