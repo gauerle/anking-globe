@@ -17,6 +17,16 @@ const AdminPage = lazy(() =>
 
 
 const params = new URLSearchParams(window.location.search);
+
+// GitHub Pages cannot send frame-blocking headers, so the app checks for itself.
+// Inside another site's frame the admin page never shows, which stops clickjacking of its buttons.
+const FRAMED = (() => {
+  try {
+    return window.top !== window.self;
+  } catch {
+    return true;
+  }
+})();
 const IS_EMBED = params.get('embed') === 'true';
 const EMBED_GROUP = params.get('group') || 'all';
 const THEME_KEY = 'anking-globe-theme';
@@ -189,6 +199,19 @@ function App() {
       window.removeEventListener('hashchange', check);
     };
   }, []);
+
+  if (page === 'admin' && FRAMED) {
+    return (
+      <div className="admin-page">
+        <div className="admin-auth">
+          <p>To manage members, open the AnKing Globe in its own tab.</p>
+          <a href={window.location.origin + BASE} target="_blank" rel="noopener noreferrer">
+            Open the AnKing Globe
+          </a>
+        </div>
+      </div>
+    );
+  }
 
   if (page === 'admin') {
     return (

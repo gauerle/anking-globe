@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { auth, signInWithGoogle, signOutUser, getCurrentToken } from '../config/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
-import { API_BASE, getImageUrl } from '../utils/api';
+import { API_BASE, getImageUrl, getAvatarUrl, cleanCards, cleanGroups, cleanUsers } from '../utils/api';
 import '../styles/admin.css';
 
 const Poster = lazy(() => import('./Poster'));
@@ -84,7 +84,7 @@ function AdminPage({ onBack }) {
         setCurrentUser({
           email: user.email,
           username: user.displayName || user.email,
-          picture: user.photoURL || ''
+          picture: getAvatarUrl(user.photoURL)
         });
         // handleSignIn runs its own check, then request
         if (!signingInRef.current) checkAuthStatus();
@@ -157,7 +157,7 @@ function AdminPage({ onBack }) {
     try {
       const res = await fetch(`${API_BASE}/cards`);
       const data = await res.json();
-      setCards(data);
+      setCards(cleanCards(data));
     } catch (err) {
       console.error('Load cards error:', err);
     }
@@ -167,7 +167,7 @@ function AdminPage({ onBack }) {
     try {
       const res = await fetch(`${API_BASE}/images`, { headers: await getAuthHeader() });
       const data = await res.json();
-      setAvailableImages(data);
+      setAvailableImages(Array.isArray(data) ? data.filter(name => typeof name === 'string') : []);
     } catch (err) {
       console.error('Load images error:', err);
     }
@@ -177,7 +177,7 @@ function AdminPage({ onBack }) {
     try {
       const res = await fetch(`${API_BASE}/groups`);
       const data = await res.json();
-      setGroups(data);
+      setGroups(cleanGroups(data));
     } catch (err) {
       console.error('Load groups error:', err);
     }
@@ -190,8 +190,8 @@ function AdminPage({ onBack }) {
         fetch(`${API_BASE}/users/pending`, { headers: await getAuthHeader() }),
         fetch(`${API_BASE}/users/approved`, { headers: await getAuthHeader() })
       ]);
-      setPendingUsers(await pendingRes.json());
-      setApprovedUsers(await approvedRes.json());
+      setPendingUsers(cleanUsers(await pendingRes.json()));
+      setApprovedUsers(cleanUsers(await approvedRes.json()));
     } catch (err) {
       console.error('Load users error:', err);
     }

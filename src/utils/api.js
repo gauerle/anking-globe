@@ -3,11 +3,36 @@
 const API_BASE = 'https://api-efgn5mw6aq-uc.a.run.app';
 const PHOTOS = 'https://storage.googleapis.com/anking-globe.firebasestorage.app/cards/';
 
+// A photo's file name: letters, digits, dot, dash and underscore, but never "." or ".."
+const PHOTO_NAME = /^(?!\.{1,2}$)[\w.-]{1,200}$/;
+
 // A photo is a file in the cards folder, given as its name or its full address. Anything else is dropped.
 export function getImageUrl(image) {
   if (typeof image !== 'string' || !image) return '';
-  if (image.startsWith(PHOTOS)) return image;
-  return /^[\w.-]+$/.test(image) ? PHOTOS + image : '';
+  const name = image.startsWith(PHOTOS) ? image.slice(PHOTOS.length) : image;
+  return PHOTO_NAME.test(name) ? PHOTOS + name : '';
+}
+
+// A Google account photo, or nothing. Other addresses could log who views them.
+export function getAvatarUrl(picture) {
+  if (typeof picture !== 'string' || picture.length > 1000) return '';
+  try {
+    const url = new URL(picture);
+    return url.protocol === 'https:' && /(^|\.)googleusercontent\.com$/.test(url.hostname) ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+// The users an admin sees, with every field in its expected type
+export function cleanUsers(users) {
+  return (Array.isArray(users) ? users : [])
+    .filter(user => user && typeof user.email === 'string')
+    .map(user => ({
+      email: user.email,
+      username: text(user.username),
+      picture: getAvatarUrl(user.picture),
+    }));
 }
 
 const text = value => (typeof value === 'string' ? value : '');

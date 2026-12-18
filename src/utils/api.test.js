@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getImageUrl, cleanCards, cleanGroups } from './api.js';
+import { getImageUrl, getAvatarUrl, cleanCards, cleanGroups, cleanUsers } from './api.js';
 
 const PHOTOS = 'https://storage.googleapis.com/anking-globe.firebasestorage.app/cards/';
 
@@ -11,6 +11,27 @@ test('getImageUrl only gives addresses inside the photo folder', () => {
   assert.equal(getImageUrl('../secret'), '');
   assert.equal(getImageUrl({ a: 1 }), '');
   assert.equal(getImageUrl(''), '');
+  assert.equal(getImageUrl(`${PHOTOS}../../other-bucket/x.png`), '');
+  assert.equal(getImageUrl(`${PHOTOS}%2e%2e/x.png`), '');
+  assert.equal(getImageUrl(`${PHOTOS}a/b.png`), '');
+  assert.equal(getImageUrl('..'), '');
+  assert.equal(getImageUrl('javascript:alert(1)'), '');
+});
+
+test('getAvatarUrl allows Google account photos only', () => {
+  assert.equal(getAvatarUrl('https://lh3.googleusercontent.com/a/x=s96-c'), 'https://lh3.googleusercontent.com/a/x=s96-c');
+  assert.equal(getAvatarUrl('http://lh3.googleusercontent.com/a/x'), '');
+  assert.equal(getAvatarUrl('https://tracker.example/p.gif'), '');
+  assert.equal(getAvatarUrl('https://googleusercontent.com.evil.example/p.gif'), '');
+  assert.equal(getAvatarUrl('javascript:alert(1)'), '');
+  assert.equal(getAvatarUrl(null), '');
+});
+
+test('cleanUsers keeps only what the admin list shows', () => {
+  assert.deepEqual(cleanUsers([{ email: 'a@x.com', username: 'A', picture: 'https://tracker.example/p.gif', actionTokenHash: 'h' }, { email: 5 }]), [
+    { email: 'a@x.com', username: 'A', picture: '' },
+  ]);
+  assert.deepEqual(cleanUsers({ error: 'Admin only' }), []);
 });
 
 test('cleanCards drops malformed cards and fixes field types', () => {

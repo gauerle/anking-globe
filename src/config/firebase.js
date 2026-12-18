@@ -7,7 +7,6 @@ import {
   getRedirectResult,
   signOut 
 } from 'firebase/auth';
-import { getStorage } from 'firebase/storage';
 
 const firebaseConfig = {
   apiKey: "AIzaSyBtC41YV8I-AjXxZCR5bFMzqUqu08DUm1o",
@@ -21,7 +20,6 @@ const firebaseConfig = {
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const storage = getStorage(app);
 
 // Google Auth
 const googleProvider = new GoogleAuthProvider();
