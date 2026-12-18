@@ -13,8 +13,8 @@ const firebaseConfig = {
   authDomain: "anking-globe.firebaseapp.com",
   projectId: "anking-globe",
   storageBucket: "anking-globe.firebasestorage.app",
-  messagingSenderId: "615376842",
-  appId: "1:615376842:web:your_app_id"
+  messagingSenderId: "785867037636",
+  appId: "1:785867037636:web:cbbb46ed040a2332bae291"
 };
 
 // Initialize Firebase

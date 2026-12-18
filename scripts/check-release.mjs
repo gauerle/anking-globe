@@ -8,12 +8,20 @@ import { join, relative, sep } from 'node:path';
 
 const dist = process.argv[2] || 'dist';
 
-const tracked = new Set(
-  execFileSync('git', ['ls-files', '-z', '--', 'public'], { encoding: 'utf8' })
-    .split('\0')
-    .filter(Boolean)
-    .map(path => path.slice('public/'.length))
-);
+// Paths under public/, relative to it. Run from the repository root so git and dist/ agree.
+const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+const publicFiles = (...args) =>
+  new Set(
+    execFileSync('git', ['ls-files', '-z', ...args, '--', 'public'], { cwd: root, encoding: 'utf8' })
+      .split('\0')
+      .filter(Boolean)
+      .map(path => path.slice('public/'.length))
+  );
+
+const tracked = publicFiles();
+// Untracked and ignored files alike (no --exclude-standard): Vite copies everything in public/,
+// so a file there that was never committed would otherwise pass the assets pattern below.
+const untracked = publicFiles('--others');
 
 function* walk(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -24,9 +32,10 @@ function* walk(dir) {
 }
 
 const allowed = file =>
-  file === 'index.html' ||
-  tracked.has(file) ||
-  (/^assets\/[\w.-]+\.(js|css|woff2?|svg|png|jpe?g|webp|json)$/.test(file) && !file.endsWith('.map'));
+  !untracked.has(file) &&
+  (file === 'index.html' ||
+    tracked.has(file) ||
+    (/^assets\/[\w.-]+\.(js|css|woff2?|svg|png|jpe?g|webp|json)$/.test(file) && !file.endsWith('.map')));
 
 const refused = [...walk(dist)].filter(file => !allowed(file));
 if (refused.length) {
