@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "deploy": "npm run build && node scripts/check-release.mjs && gh-pages -d dist",
+    "deploy": "echo 'The site, API and rules deploy from GitHub Actions on every push to main (.github/workflows/deploy.yml).' && exit 1",
     "test": "node --test 'src/utils/*.test.js'",
     "check-release": "node scripts/check-release.mjs"
   },
