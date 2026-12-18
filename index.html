@@ -2,12 +2,17 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-XT5MPZZ2NDfx5tlvjp49oYWjySAWRBibEuypM1YOvZ4=' 'sha256-7+OTyN8vQUQ7wjk/9uQNKfqeS2ujcEHw86U56DlnroU=' https://apis.google.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://storage.googleapis.com https://*.googleusercontent.com; connect-src 'self' https://api-efgn5mw6aq-uc.a.run.app https://storage.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com; frame-src https://anking-globe.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
+    <meta name="referrer" content="strict-origin-when-cross-origin">
     <link rel="icon" type="image/svg+xml" href="/anking-globe/anking-icon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="The maintainers and illustrators behind the AnKing decks, and where in the world they are." />
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Poppins:wght@400;500;600&display=swap" rel="stylesheet">
+    <!-- The team, the map and the photos are requested as the page starts, not after its scripts run -->
+    <link rel="preconnect" href="https://api-efgn5mw6aq-uc.a.run.app" crossorigin>
+    <link rel="preconnect" href="https://storage.googleapis.com">
+    <link rel="preload" href="https://api-efgn5mw6aq-uc.a.run.app/cards" as="fetch" crossorigin>
+    <link rel="preload" href="https://api-efgn5mw6aq-uc.a.run.app/groups" as="fetch" crossorigin>
+    <link rel="preload" href="/anking-globe/countries.json" as="fetch" crossorigin>
     <title>AnKing Globe</title>
     <script>
       // Handle GitHub Pages SPA routing
@@ -29,10 +34,14 @@
       if (saved === 'dark') document.documentElement.dataset.theme = 'dark';
     } catch (e) {}
   </script>
-  <script type="module" crossorigin src="/anking-globe/assets/index-DPe_F4FR.js"></script>
-  <link rel="stylesheet" crossorigin href="/anking-globe/assets/index-DP-_3M0u.css">
+  <script type="module" crossorigin src="/anking-globe/assets/index-BJlJAPhT.js"></script>
+  <link rel="stylesheet" crossorigin href="/anking-globe/assets/index-Cp5tKyqF.css">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="/anking-globe/assets/rajdhani-500-latin-ByNUCHrt.woff2">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="/anking-globe/assets/rajdhani-700-latin-BPDUZo87.woff2">
+  <link rel="modulepreload" crossorigin href="/anking-globe/assets/Globe-DA5-PBhf.js">
+  <link rel="modulepreload" crossorigin href="/anking-globe/assets/map-CRfMhrqA.js">
 </head>
   <body>
-    <div id="root"></div>
+    <div id="root"></div>
   </body>
 </html>
