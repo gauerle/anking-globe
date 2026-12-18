@@ -1,0 +1,8 @@
+# Secret scanning config for gitleaks (run in CI by .github/workflows/security.yml)
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Firebase web API key. It identifies the project to Google and is public by design; access is controlled by the API and Firebase rules, not by this key."
+regexTarget = "match"
+regexes = ['''AIzaSyBtC41YV8I-AjXxZCR5bFMzqUqu08DUm1o''']
