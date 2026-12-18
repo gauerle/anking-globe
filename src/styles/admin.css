@@ -882,3 +882,27 @@
     margin-left: 0;
   }
 }
+
+.geocode-row {
+  display: flex;
+  gap: 8px;
+}
+
+.geocode-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.geocode-results li.geocode-credit {
+  cursor: default;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.geocode-results li.geocode-credit:hover {
+  background: none;
+}
+
+.geocode-results li.geocode-credit a {
+  color: inherit;
+}

@@ -59,6 +59,8 @@ function AdminPage({ onBack }) {
   const [geocoding, setGeocoding] = useState(false);
   const [geocodeField, setGeocodeField] = useState(null);
   const [availableImages, setAvailableImages] = useState([]);
+  // A just-uploaded photo stays private until the card is saved, so its preview is the local copy
+  const [draftPreview, setDraftPreview] = useState('');
   
   const [pendingUsers, setPendingUsers] = useState([]);
   const [approvedUsers, setApprovedUsers] = useState([]);
@@ -78,8 +80,26 @@ function AdminPage({ onBack }) {
   const signingInRef = useRef(false);
 
   // Listen for Firebase auth state changes
+  // Nothing one account loaded stays on screen for the next
+  const clearSession = () => {
+    setIsAdmin(false);
+    setPendingUsers([]);
+    setApprovedUsers([]);
+    setShowUserManagement(false);
+    setAvailableImages([]);
+    setFormData({ name: '', title: '', university: '', location: '', lat: '', lng: '', image: '' });
+    setSelectedCard(null);
+    setGeocodeResults([]);
+    setDraftPreview('');
+    resetGroupForm();
+  };
+
+  const lastUidRef = useRef(null);
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if ((user?.uid ?? null) !== lastUidRef.current) clearSession();
+      lastUidRef.current = user?.uid ?? null;
       if (user) {
         setCurrentUser({
           email: user.email,
@@ -146,6 +166,7 @@ function AdminPage({ onBack }) {
   const handleSignOut = async () => {
     try {
       await signOutUser();
+      clearSession();
       setCurrentUser(null);
       setAuthStatus('none');
     } catch (err) {
@@ -155,9 +176,9 @@ function AdminPage({ onBack }) {
 
   const loadCards = async () => {
     try {
-      const res = await fetch(`${API_BASE}/cards`);
-      const data = await res.json();
-      setCards(cleanCards(data));
+      // Signed in, the API skips its short-lived public copy, so an edit shows at once
+      const res = await okFetch(`${API_BASE}/cards`, { headers: await getAuthHeader() });
+      setCards(cleanCards(await res.json()));
     } catch (err) {
       console.error('Load cards error:', err);
     }
@@ -165,7 +186,7 @@ function AdminPage({ onBack }) {
 
   const loadImages = async () => {
     try {
-      const res = await fetch(`${API_BASE}/images`, { headers: await getAuthHeader() });
+      const res = await okFetch(`${API_BASE}/images`, { headers: await getAuthHeader() });
       const data = await res.json();
       setAvailableImages(Array.isArray(data) ? data.filter(name => typeof name === 'string') : []);
     } catch (err) {
@@ -175,9 +196,8 @@ function AdminPage({ onBack }) {
 
   const loadGroups = async () => {
     try {
-      const res = await fetch(`${API_BASE}/groups`);
-      const data = await res.json();
-      setGroups(cleanGroups(data));
+      const res = await okFetch(`${API_BASE}/groups`, { headers: await getAuthHeader() });
+      setGroups(cleanGroups(await res.json()));
     } catch (err) {
       console.error('Load groups error:', err);
     }
@@ -187,8 +207,8 @@ function AdminPage({ onBack }) {
     if (!isAdmin) return;
     try {
       const [pendingRes, approvedRes] = await Promise.all([
-        fetch(`${API_BASE}/users/pending`, { headers: await getAuthHeader() }),
-        fetch(`${API_BASE}/users/approved`, { headers: await getAuthHeader() })
+        okFetch(`${API_BASE}/users/pending`, { headers: await getAuthHeader() }),
+        okFetch(`${API_BASE}/users/approved`, { headers: await getAuthHeader() })
       ]);
       setPendingUsers(cleanUsers(await pendingRes.json()));
       setApprovedUsers(cleanUsers(await approvedRes.json()));
@@ -207,11 +227,10 @@ function AdminPage({ onBack }) {
         method: 'POST',
         headers: await getAuthHeader()
       });
-      if (res.ok) {
-        setNotification({ type: 'success', message: `Approved ${email}` });
-        setTimeout(() => setNotification(null), 3000);
-        loadPendingUsers();
-      }
+      if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+      setNotification({ type: 'success', message: `Approved ${email}` });
+      setTimeout(() => setNotification(null), 3000);
+      loadPendingUsers();
     } catch (err) {
       console.error('Approve error:', err);
     }
@@ -244,17 +263,27 @@ function AdminPage({ onBack }) {
     }
   };
 
-  const geocodeLocation = async (query) => {
-    if (!query || query.length < 3) { setGeocodeResults([]); return; }
+  // Searches only when asked: the map data provider does not allow search-as-you-type
+  const geocodeLocation = async (field) => {
+    const query = formData[field].trim();
+    setGeocodeField(field);
+    if (query.length < 3) { setGeocodeResults([]); return; }
     setGeocoding(true);
     try {
-      const res = await fetch(`${API_BASE}/geocode?q=${encodeURIComponent(query)}`, { headers: await getAuthHeader() });
+      const res = await okFetch(`${API_BASE}/geocode?q=${encodeURIComponent(query)}`, { headers: await getAuthHeader() });
       const data = await res.json();
-      setGeocodeResults(data.slice(0, 5));
+      setGeocodeResults(Array.isArray(data) ? data.filter(r => Number.isFinite(r?.lat) && Number.isFinite(r?.lng)).slice(0, 5) : []);
     } catch {
       setGeocodeResults([]);
     }
     setGeocoding(false);
+  };
+
+  const searchOnEnter = field => e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      geocodeLocation(field);
+    }
   };
 
   const selectGeocode = (result) => {
@@ -269,11 +298,7 @@ function AdminPage({ onBack }) {
 
   const handleFormChange = (field, value) => {
     setFormData(prev => ({ ...prev, [field]: value }));
-    if (field === 'university' || field === 'location') {
-      setGeocodeField(field);
-      clearTimeout(window.geocodeTimeout);
-      window.geocodeTimeout = setTimeout(() => geocodeLocation(value), 600);
-    }
+    if (field === 'image') setDraftPreview('');
   };
 
   const handleImageUpload = async (e) => {
@@ -293,19 +318,18 @@ function AdminPage({ onBack }) {
     setUploading(true);
     
     try {
+      const photo = await shrinkImage(file);
       const res = await fetch(`${API_BASE}/images/upload`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(await getAuthHeader()) },
-        body: JSON.stringify({
-          filename: file.name.replace(/\.[^.]+$/, '') + '.jpg',
-          data: await shrinkImage(file)
-        })
+        body: JSON.stringify({ data: photo })
       });
 
       if (res.ok) {
         const data = await res.json();
-        setFormData(prev => ({ ...prev, image: data.url || data.filename }));
-        await loadImages();
+        if (typeof data.image !== 'string' || !data.image.startsWith('draft:')) throw new Error('Unexpected reply');
+        setFormData(prev => ({ ...prev, image: data.image }));
+        setDraftPreview(photo);
       } else {
         const err = await res.json().catch(() => ({}));
         alert(err.error || 'Upload failed');
@@ -324,6 +348,7 @@ function AdminPage({ onBack }) {
     setFormData({ name: '', title: '', university: '', location: '', lat: '', lng: '', image: '' });
     setSelectedCard(null);
     setGeocodeResults([]);
+    setDraftPreview('');
   };
 
   const selectCardForEdit = (card) => {
@@ -337,6 +362,7 @@ function AdminPage({ onBack }) {
       lng: card.lng?.toString() || '',
       image: card.image || ''
     });
+    setDraftPreview('');
   };
 
   const saveCard = async (e) => {
@@ -365,8 +391,10 @@ function AdminPage({ onBack }) {
       });
       
       if (res.ok) {
+        const published = formData.image.startsWith('draft:');
         resetForm();
         loadCards();
+        if (published) loadImages();
       } else {
         const err = await res.json();
         alert(err.error || 'Save failed');
@@ -707,13 +735,15 @@ function AdminPage({ onBack }) {
             <form onSubmit={saveCard}>
               <div className="form-group"><label>Name *</label><input type="text" value={formData.name} onChange={e => handleFormChange('name', e.target.value)} placeholder="John Doe" required/></div>
               <div className="form-group"><label>Title / Role</label><input type="text" value={formData.title} onChange={e => handleFormChange('title', e.target.value)} placeholder="Medical Student..."/></div>
-              <div className="form-group"><label>University (type to search)</label><input type="text" value={formData.university} onChange={e => handleFormChange('university', e.target.value)} placeholder="e.g. Harvard Medical School"/>
+              <div className="form-group"><label>University</label>
+                <div className="geocode-row"><input type="text" value={formData.university} onChange={e => handleFormChange('university', e.target.value)} onKeyDown={searchOnEnter('university')} placeholder="e.g. Harvard Medical School"/><button type="button" className="upload-btn" onClick={() => geocodeLocation('university')} disabled={geocoding}>Search</button></div>
                 {geocoding && geocodeField === 'university' && <div className="geocode-loading">Searching...</div>}
-                {geocodeResults.length > 0 && geocodeField === 'university' && <ul className="geocode-results">{geocodeResults.map((r,i) => <li key={i} onClick={() => selectGeocode(r)}><span className="result-name">{r.display_name}</span><span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span></li>)}</ul>}
+                {geocodeResults.length > 0 && geocodeField === 'university' && <ul className="geocode-results">{geocodeResults.map((r,i) => <li key={i} onClick={() => selectGeocode(r)}><span className="result-name">{r.display_name}</span><span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span></li>)}<li className="geocode-credit">Search by <a href="https://nominatim.openstreetmap.org/" target="_blank" rel="noopener noreferrer">Nominatim</a>, data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a></li></ul>}
               </div>
-              <div className="form-group"><label>Location * (City, Region, Country)</label><input type="text" value={formData.location} onChange={e => handleFormChange('location', e.target.value)} placeholder="Boston, MA, USA" required/>
+              <div className="form-group"><label>Location * (City, Region, Country)</label>
+                <div className="geocode-row"><input type="text" value={formData.location} onChange={e => handleFormChange('location', e.target.value)} onKeyDown={searchOnEnter('location')} placeholder="Boston, MA, USA" required/><button type="button" className="upload-btn" onClick={() => geocodeLocation('location')} disabled={geocoding}>Search</button></div>
                 {geocoding && geocodeField === 'location' && <div className="geocode-loading">Searching...</div>}
-                {geocodeResults.length > 0 && geocodeField === 'location' && <ul className="geocode-results">{geocodeResults.map((r,i) => <li key={i} onClick={() => selectGeocode(r)}><span className="result-name">{r.display_name}</span><span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span></li>)}</ul>}
+                {geocodeResults.length > 0 && geocodeField === 'location' && <ul className="geocode-results">{geocodeResults.map((r,i) => <li key={i} onClick={() => selectGeocode(r)}><span className="result-name">{r.display_name}</span><span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span></li>)}<li className="geocode-credit">Search by <a href="https://nominatim.openstreetmap.org/" target="_blank" rel="noopener noreferrer">Nominatim</a>, data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a></li></ul>}
               </div>
               <div className="form-row">
                 <div className="form-group"><label>Latitude *</label><input type="number" step="any" value={formData.lat} onChange={e => handleFormChange('lat', e.target.value)} placeholder="42.3601" required/></div>
@@ -722,8 +752,9 @@ function AdminPage({ onBack }) {
               <div className="form-group">
                 <label>Profile Image</label>
                 <div className="image-input-row">
-                  <select value={formData.image.split('/').pop()} onChange={e => handleFormChange('image', e.target.value)}>
+                  <select value={formData.image.startsWith('draft:') ? formData.image : formData.image.split('/').pop()} onChange={e => handleFormChange('image', e.target.value)}>
                     <option value="">No image</option>
+                    {formData.image.startsWith('draft:') && <option value={formData.image}>New photo (published when saved)</option>}
                     {availableImages.map(img => <option key={img} value={img}>{img}</option>)}
                   </select>
                   <input type="file" ref={fileInputRef} onChange={handleImageUpload} accept="image/png,image/jpeg,image/webp" style={{display:'none'}}/>
@@ -731,7 +762,7 @@ function AdminPage({ onBack }) {
                     {uploading ? 'Uploading...' : 'Upload'}
                   </button>
                 </div>
-                {formData.image && <div className="image-preview"><img src={getImageUrl(formData.image)} alt="Preview"/></div>}
+                {formData.image && <div className="image-preview"><img src={formData.image.startsWith('draft:') ? draftPreview : getImageUrl(formData.image)} alt="Preview"/></div>}
               </div>
               <div className="form-actions"><button type="submit" className="primary" disabled={loading}>{loading ? 'Saving...' : (selectedCard ? 'Update' : 'Add Member')}</button>{selectedCard && <button type="button" className="secondary" onClick={resetForm}>Cancel</button>}</div>
             </form>
