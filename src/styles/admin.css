@@ -418,7 +418,8 @@
   margin-bottom: 14px;
 }
 
-.form-group > label {
+.form-group > label,
+.form-label {
   font-weight: 500;
   font-size: 13px;
 }
@@ -453,6 +454,11 @@
   gap: 12px;
 }
 
+/* Always present, so screen readers announce the text as it arrives; empty, it takes no room */
+.geocode-loading:empty {
+  position: absolute;
+}
+
 .geocode-loading {
   font-size: 12px;
   color: var(--slate);
@@ -473,18 +479,27 @@
 }
 
 .geocode-results li {
+  border-bottom: 1px solid var(--hairline);
+}
+
+.geocode-result {
   display: flex;
   flex-direction: column;
+  width: 100%;
   padding: 8px 14px;
-  border-bottom: 1px solid var(--hairline);
-  cursor: pointer;
+  text-align: left;
+}
+
+/* The list clips its edges, so the focus ring sits inside */
+.geocode-result:focus-visible {
+  outline-offset: -2px;
 }
 
 .geocode-results li:last-child {
   border-bottom: 0;
 }
 
-.geocode-results li:hover {
+.geocode-result:hover {
   background: var(--sky-wash);
 }
 
@@ -894,13 +909,9 @@
 }
 
 .geocode-results li.geocode-credit {
-  cursor: default;
+  padding: 8px 14px;
   font-size: 11px;
   opacity: 0.7;
-}
-
-.geocode-results li.geocode-credit:hover {
-  background: none;
 }
 
 .geocode-results li.geocode-credit a {

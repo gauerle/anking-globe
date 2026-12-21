@@ -45,6 +45,40 @@ async function shrinkImage(file, maxSide = PHOTO_SIDE) {
   return canvas.toDataURL('image/jpeg', 0.85);
 }
 
+// Places found by a search, listed under the field that asked. Escape closes the list.
+function PlaceResults({ results, onPick, onClose, inputId }) {
+  // The list goes away with the button that was pressed, so focus returns to the field
+  const leave = action => {
+    document.getElementById(inputId)?.focus();
+    action();
+  };
+
+  // Added once and kept: the same Escape can re-render the page before it gets here
+  const close = useRef();
+  close.current = () => leave(onClose);
+  useEffect(() => {
+    const onKey = event => {
+      if (event.key === 'Escape') close.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  return (
+    <ul className="geocode-results" aria-label="Places found">
+      {results.map((r, i) => (
+        <li key={i}>
+          <button type="button" className="geocode-result" onClick={() => leave(() => onPick(r))}>
+            <span className="result-name">{r.display_name}</span>
+            <span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span>
+          </button>
+        </li>
+      ))}
+      <li className="geocode-credit">Search by <a href="https://nominatim.openstreetmap.org/" target="_blank" rel="noopener noreferrer">Nominatim</a>, data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a></li>
+    </ul>
+  );
+}
+
 function AdminPage({ onBack }) {
   const [authStatus, setAuthStatus] = useState('checking');
   const [isAdmin, setIsAdmin] = useState(false);
@@ -715,8 +749,9 @@ function AdminPage({ onBack }) {
             </p>
             
             <div className="embed-setting">
-              <label>Group to display:</label>
+              <label htmlFor="embed-group">Group to display:</label>
               <select 
+                id="embed-group"
                 value={embedGroup} 
                 onChange={e => setEmbedGroup(e.target.value)}
                 className="embed-group-select"
@@ -729,9 +764,10 @@ function AdminPage({ onBack }) {
             </div>
             
             <div className="embed-setting">
-              <label>Height:</label>
+              <label htmlFor="embed-height">Height:</label>
               <div className="embed-height-input">
                 <input 
+                  id="embed-height"
                   type="number" 
                   value={embedHeight} 
                   onChange={e => setEmbedHeight(parseInt(e.target.value) || 500)}
@@ -814,26 +850,26 @@ function AdminPage({ onBack }) {
           <div className="admin-form-panel">
             <h2>{selectedCard ? 'Edit Member' : 'Add New Member'}</h2>
             <form onSubmit={saveCard}>
-              <div className="form-group"><label>Name *</label><input type="text" value={formData.name} onChange={e => handleFormChange('name', e.target.value)} placeholder="John Doe" required/></div>
-              <div className="form-group"><label>Title / Role</label><input type="text" value={formData.title} onChange={e => handleFormChange('title', e.target.value)} placeholder="Medical Student..."/></div>
-              <div className="form-group"><label>University</label>
-                <div className="geocode-row"><input type="text" value={formData.university} onChange={e => handleFormChange('university', e.target.value)} onKeyDown={searchOnEnter('university')} placeholder="e.g. Harvard Medical School"/><button type="button" className="upload-btn" onClick={() => geocodeLocation('university')} disabled={geocoding}>Search</button></div>
-                {geocoding && geocodeField === 'university' && <div className="geocode-loading">Searching...</div>}
-                {geocodeResults.length > 0 && geocodeField === 'university' && <ul className="geocode-results">{geocodeResults.map((r,i) => <li key={i} onClick={() => selectGeocode(r)}><span className="result-name">{r.display_name}</span><span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span></li>)}<li className="geocode-credit">Search by <a href="https://nominatim.openstreetmap.org/" target="_blank" rel="noopener noreferrer">Nominatim</a>, data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a></li></ul>}
+              <div className="form-group"><label htmlFor="member-name">Name *</label><input id="member-name" type="text" value={formData.name} onChange={e => handleFormChange('name', e.target.value)} placeholder="John Doe" required/></div>
+              <div className="form-group"><label htmlFor="member-title">Title / Role</label><input id="member-title" type="text" value={formData.title} onChange={e => handleFormChange('title', e.target.value)} placeholder="Medical Student..."/></div>
+              <div className="form-group"><label htmlFor="member-university">University</label>
+                <div className="geocode-row"><input id="member-university" type="text" value={formData.university} onChange={e => handleFormChange('university', e.target.value)} onKeyDown={searchOnEnter('university')} placeholder="e.g. Harvard Medical School"/><button type="button" className="upload-btn" onClick={() => geocodeLocation('university')} disabled={geocoding} aria-label="Search university">Search</button></div>
+                <div className="geocode-loading" role="status">{geocoding && geocodeField === 'university' && 'Searching...'}</div>
+                {geocodeResults.length > 0 && geocodeField === 'university' && <PlaceResults results={geocodeResults} onPick={selectGeocode} onClose={() => setGeocodeResults([])} inputId="member-university"/>}
               </div>
-              <div className="form-group"><label>Location * (City, Region, Country)</label>
-                <div className="geocode-row"><input type="text" value={formData.location} onChange={e => handleFormChange('location', e.target.value)} onKeyDown={searchOnEnter('location')} placeholder="Boston, MA, USA" required/><button type="button" className="upload-btn" onClick={() => geocodeLocation('location')} disabled={geocoding}>Search</button></div>
-                {geocoding && geocodeField === 'location' && <div className="geocode-loading">Searching...</div>}
-                {geocodeResults.length > 0 && geocodeField === 'location' && <ul className="geocode-results">{geocodeResults.map((r,i) => <li key={i} onClick={() => selectGeocode(r)}><span className="result-name">{r.display_name}</span><span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span></li>)}<li className="geocode-credit">Search by <a href="https://nominatim.openstreetmap.org/" target="_blank" rel="noopener noreferrer">Nominatim</a>, data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a></li></ul>}
+              <div className="form-group"><label htmlFor="member-location">Location * (City, Region, Country)</label>
+                <div className="geocode-row"><input id="member-location" type="text" value={formData.location} onChange={e => handleFormChange('location', e.target.value)} onKeyDown={searchOnEnter('location')} placeholder="Boston, MA, USA" required/><button type="button" className="upload-btn" onClick={() => geocodeLocation('location')} disabled={geocoding} aria-label="Search location">Search</button></div>
+                <div className="geocode-loading" role="status">{geocoding && geocodeField === 'location' && 'Searching...'}</div>
+                {geocodeResults.length > 0 && geocodeField === 'location' && <PlaceResults results={geocodeResults} onPick={selectGeocode} onClose={() => setGeocodeResults([])} inputId="member-location"/>}
               </div>
               <div className="form-row">
-                <div className="form-group"><label>Latitude *</label><input type="number" step="any" value={formData.lat} onChange={e => handleFormChange('lat', e.target.value)} placeholder="42.3601" required/></div>
-                <div className="form-group"><label>Longitude *</label><input type="number" step="any" value={formData.lng} onChange={e => handleFormChange('lng', e.target.value)} placeholder="-71.0589" required/></div>
+                <div className="form-group"><label htmlFor="member-lat">Latitude *</label><input id="member-lat" type="number" step="any" value={formData.lat} onChange={e => handleFormChange('lat', e.target.value)} placeholder="42.3601" required/></div>
+                <div className="form-group"><label htmlFor="member-lng">Longitude *</label><input id="member-lng" type="number" step="any" value={formData.lng} onChange={e => handleFormChange('lng', e.target.value)} placeholder="-71.0589" required/></div>
               </div>
               <div className="form-group">
-                <label>Profile Image</label>
+                <label htmlFor="member-image">Profile Image</label>
                 <div className="image-input-row">
-                  <select value={formData.image.startsWith('draft:') ? formData.image : formData.image.split('/').pop()} onChange={e => handleFormChange('image', e.target.value)}>
+                  <select id="member-image" value={formData.image.startsWith('draft:') ? formData.image : formData.image.split('/').pop()} onChange={e => handleFormChange('image', e.target.value)}>
                     <option value="">No image</option>
                     {formData.image.startsWith('draft:') && <option value={formData.image}>New photo (published when saved)</option>}
                     {availableImages.map(img => <option key={img} value={img}>{img}</option>)}
@@ -872,8 +908,9 @@ function AdminPage({ onBack }) {
             <h2>{selectedGroup ? 'Edit Subgroup' : 'Create Subgroup'}</h2>
             <form onSubmit={saveGroup}>
               <div className="form-group">
-                <label>Group Name *</label>
+                <label htmlFor="group-name">Group Name *</label>
                 <input 
+                  id="group-name"
                   type="text" 
                   value={groupFormData.name} 
                   onChange={e => setGroupFormData(prev => ({ ...prev, name: e.target.value }))} 
@@ -882,8 +919,8 @@ function AdminPage({ onBack }) {
                 />
               </div>
               
-              <div className="form-group">
-                <label>Members ({groupFormData.memberIds.length} selected)</label>
+              <div className="form-group" role="group" aria-labelledby="group-members">
+                <span className="form-label" id="group-members">Members ({groupFormData.memberIds.length} selected)</span>
                 <div className="member-select-list">
                   {cards.map(card => (
                     <label key={card.id} className="member-select-item">

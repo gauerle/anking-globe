@@ -61,6 +61,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
   const flyTo = useRef(null);
   const paintLand = useRef(null);
   const hadSelection = useRef(false);
+  const focusCard = useRef(false);
   const paintOcean = useRef(null);
   const invalidate = useRef(() => {});
   const painted = useRef('');
@@ -345,6 +346,11 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       if (state.cardShown !== true) card.style.visibility = 'visible';
       state.cardShown = true;
       card.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      // A hidden card cannot take focus, so a new one gets it here, on the first frame that shows it
+      if (focusCard.current) {
+        focusCard.current = false;
+        card.querySelector('.member-card-body')?.focus({ preventScroll: true });
+      }
     };
 
     let raf;
@@ -449,6 +455,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
   useEffect(() => {
     if (hadSelection.current && !selectedId) flyTo.current?.({});
     hadSelection.current = Boolean(selectedId);
+    focusCard.current = Boolean(selectedId);
   }, [selectedId]);
 
   useEffect(() => {
@@ -522,7 +529,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
             <Avatar member={member} size="pin" />
           </button>
         ))}
-        <div className="member-card" ref={cardRef} style={{ visibility: 'hidden' }} aria-live="polite">
+        <div className="member-card" ref={cardRef} style={{ visibility: 'hidden' }}>
           {children}
         </div>
       </div>
