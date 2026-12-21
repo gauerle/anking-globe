@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { getImageUrl } from '../utils/api';
 import { initials } from '../utils/stats';
 
@@ -27,8 +27,14 @@ export function Avatar({ member, size = '' }) {
 
 function MemberCard({ member, onClose }) {
   const id = useId();
+  const ref = useRef(null);
+
+  // Keyboard focus moves to the card. While its place on the globe is still hidden this does nothing,
+  // and Globe does it once the card shows.
+  useEffect(() => ref.current.focus({ preventScroll: true }), []);
+
   return (
-    <div className="member-card-body" role="dialog" aria-labelledby={`${id}-name`} aria-describedby={`${id}-details`} tabIndex={-1}>
+    <div ref={ref} className="member-card-body" role="dialog" aria-labelledby={`${id}-name`} aria-describedby={`${id}-details`} tabIndex={-1}>
       <Avatar member={member} size="large" />
       <div>
         <p className="member-name" id={`${id}-name`}>{member.name}</p>

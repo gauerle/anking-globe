@@ -146,7 +146,7 @@ function App() {
       }
       // The card takes keyboard focus once it shows (see Globe), and gives it back here when it closes
       const from = document.activeElement;
-      if (!from?.closest('.member-card')) {
+      if (!from?.closest('.member-card-body')) {
         cardOpener.current = from?.closest('.roster-row, .marker') || document.querySelector(`.marker[data-id="${CSS.escape(id)}"]`);
       }
       setListOpen(false);
