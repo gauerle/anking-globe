@@ -4,13 +4,18 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Avatar } from './MemberCard';
 import { loadCountries, paintMap } from '../utils/map';
 import { countryOf } from '../utils/stats';
+import { getImageUrl } from '../utils/api';
 import { nudgeApart } from '../utils/nudge';
+import { groupNearby } from '../utils/group';
 
 const RADIUS = 100;
 const FIT_DISTANCE = 328; // globe fills about 88% of the stage height
 const MIN_GAP = 1.5; // degrees between markers that share a city
 const START = { lat: 28, lng: -35 };
 const MEMBER_ZOOM = 0.66; // share of the fit distance when a member is selected
+const GROUP_ZOOM = 0.5; // the same, when a group of photos is opened
+const GROUP_UNTIL = 2.5; // from this zoom on there is room for every photo, so nothing is grouped
+const GROUP_REACH = 1.5; // how far a group gathers photos, in photo widths
 const PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, 2);
 // The painted map is the biggest thing held in memory. A small screen never shows more
 // than a 2048-pixel-wide map can give, so only larger screens get the sharper 4096 one.
@@ -65,6 +70,8 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
   const invalidate = useRef(() => {});
   const painted = useRef('');
   const [intro, setIntro] = useState(true);
+  const [groups, setGroups] = useState(() => new Map()); // leading member's id -> number of members
+  const [zoomed, setZoomed] = useState(false);
 
   // The first-load pop-in of the photos runs once
   useEffect(() => {
@@ -244,9 +251,10 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     const spherical = new THREE.Spherical();
 
     // Without a place, the flight only pulls back to the full globe
-    flyTo.current = ({ lat, lng, zoom }) => {
+    flyTo.current = ({ lat, lng, zoom, group }) => {
+      live.current.groupOpen = Boolean(group);
       const from = new THREE.Spherical().setFromVector3(camera.position);
-      const target = lat == null ? camera.position.clone().setLength(fit) : toVector(lat, lng, zoom ? fit * MEMBER_ZOOM : fit);
+      const target = lat == null ? camera.position.clone().setLength(fit) : toVector(lat, lng, fit * (group ? GROUP_ZOOM : zoom ? MEMBER_ZOOM : 1));
       const to = new THREE.Spherical().setFromVector3(target);
       const turn = ((((to.theta - from.theta + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
       flight = { from, to, turn, start: performance.now(), duration: reducedMotion ? 1 : 900 };
@@ -287,15 +295,36 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
         state.pin = pin;
       }
 
+      const away = distance < fit * 0.97;
+      if (away !== state.zoomed) {
+        state.zoomed = away;
+        if (!away) state.groupOpen = false;
+        setZoomed(away);
+      }
+
       // Crowded photos sit a little apart so each face shows. Their places are fixed on the globe
       // and only change with the zoom, so they turn with it as one piece and close in on their
       // true spots as the view moves in.
       const perRadian = (RADIUS * height) / 2 / ((distance - RADIUS) * Math.tan((camera.fov * Math.PI) / 360));
       const room = pin / perRadian;
+
+      // Where even that leaves a pile, one photo stands for its neighbours. The reach moves in steps,
+      // so groups hold still through small changes in zoom.
+      const reach = zoom < GROUP_UNTIL ? 1.3 ** Math.round(Math.log(room * GROUP_REACH) / Math.log(1.3)) : 0;
+      const groupKey = `${reach}|${state.selectedId}`;
+      if (groupKey !== state.groupKey) {
+        state.groupKey = groupKey;
+        state.groups = groupNearby(state.points, reach, state.selectedId);
+        for (const point of state.points) point.grouped = true;
+        for (const { lead } of state.groups) lead.grouped = false;
+        state.room = null;
+        setGroups(new Map(state.groups.filter(g => g.members.length > 1).map(g => [g.lead.id, g.members.length])));
+      }
+
       // The small change in size while the panel slides is not worth a reshuffle
       if (!(Math.abs(room - state.room) < room * 0.02)) {
-        nudgeApart(state.points, room, room * 4);
-        for (const point of state.points) point.position.copy(point.normal).multiplyScalar(RADIUS + 1);
+        nudgeApart(state.groups.map(({ lead, center }) => ({ home: center, normal: lead.normal })), room, room * 4);
+        for (const { lead: point } of state.groups) point.position.copy(point.normal).multiplyScalar(RADIUS + 1);
         state.room = room;
       }
 
@@ -303,7 +332,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
         if (!point.el) continue;
         const facing = point.normal.dot(camera.position) / distance;
         const opacity = clamp((facing - horizon) / 0.12, 0, 1);
-        const hidden = opacity === 0;
+        const hidden = point.grouped || opacity === 0;
 
         // Hidden markers leave the layout, so their lazy photos wait until they face the viewer
         if (hidden !== point.hidden) {
@@ -355,7 +384,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
 
       const state = live.current;
       controls.autoRotate =
-        state.autoRotate && !state.selectedId && !flight && !dragging && !markerFocused;
+        state.autoRotate && !state.selectedId && !state.groupOpen && !flight && !dragging && !markerFocused;
       // A globe that only turns by itself is drawn at a gentler rate; anything else is drawn at once
       if (controls.autoRotate && !dirty && now > settleUntil && now - lastUpdate < IDLE_FRAME_MS - 2) return;
       // The turn is measured in time, so it runs at the same speed on every screen and frame rate.
@@ -414,6 +443,8 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       placed.push(home);
       return {
         id: member.id,
+        country: countryOf(member),
+        photo: Boolean(getImageUrl(member.image)),
         home,
         normal: home.clone(),
         position: home.clone().multiplyScalar(RADIUS + 1),
@@ -422,6 +453,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       };
     });
     live.current.room = null;
+    live.current.groupKey = null;
     invalidate.current();
   }, [members]);
 
@@ -472,6 +504,17 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     return () => layer.removeEventListener('wheel', onWheel);
   }, [embed]);
 
+  // Choosing a group moves in until its photos have room; choosing a photo selects that member
+  const choose = id => {
+    const group = live.current.groups?.find(({ lead, members }) => lead.id === id && members.length > 1);
+    if (!group) return onSelect(id);
+    const { x, y, z } = group.center;
+    // The inverse of toVector
+    const lat = 90 - (Math.acos(clamp(y, -1, 1)) * 180) / Math.PI;
+    const lng = (Math.atan2(z, -x) * 180) / Math.PI - 180;
+    flyTo.current?.({ lat, lng, group: true });
+  };
+
   // A press that ends where it began selects the member; anything longer turns the globe
   const startPress = event => {
     const id = event.target.closest('.marker')?.dataset.id;
@@ -489,7 +532,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       up => {
         if (up.pointerId !== event.pointerId) return;
         done.abort();
-        if (Math.hypot(up.clientX - clientX, up.clientY - clientY) < 6) onSelect(id);
+        if (Math.hypot(up.clientX - clientX, up.clientY - clientY) < 6) choose(id);
       },
       { signal: done.signal }
     );
@@ -499,6 +542,10 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     });
     window.addEventListener('pointercancel', () => done.abort(), { signal: done.signal });
   };
+
+  const groupLabel = member =>
+    groups.has(member.id) &&
+    `${member.name} and ${groups.get(member.id) - 1} more in ${countryOf(member) || 'this area'}. Zoom in to see them.`;
 
   return (
     <>
@@ -514,10 +561,11 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
             className={`marker ${country && countryOf(member) !== country ? 'away' : ''}`}
             data-id={member.id}
             style={{ display: 'none', '--i': index }}
-            aria-label={member.name}
-            aria-pressed={member.id === selectedId}
-            title={member.name}
-            onClick={event => event.detail === 0 && onSelect(member.id)} // keyboard; presses go through startPress
+            data-more={groups.has(member.id) ? `+${groups.get(member.id) - 1}` : undefined}
+            aria-label={groupLabel(member) || member.name}
+            aria-pressed={groups.has(member.id) ? undefined : member.id === selectedId}
+            title={groupLabel(member) || member.name}
+            onClick={event => event.detail === 0 && choose(member.id)} // keyboard; presses go through startPress
           >
             <Avatar member={member} size="pin" />
           </button>
@@ -526,6 +574,13 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
           {children}
         </div>
       </div>
+      {zoomed && !selectedId && (
+        <button className="round-button zoom-out" onClick={() => flyTo.current?.({})} aria-label="Show the whole globe" title="Show the whole globe">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+            <path d="M5 12h14" />
+          </svg>
+        </button>
+      )}
     </>
   );
 }

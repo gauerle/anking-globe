@@ -733,6 +733,34 @@ header.intro {
   transition: transform 180ms var(--ease-out), box-shadow 180ms ease, opacity 300ms ease;
 }
 
+/* One photo standing for a crowd carries the number of others behind it */
+.marker[data-more]::after {
+  content: attr(data-more);
+  position: absolute;
+  right: -9px;
+  bottom: -6px;
+  min-width: 20px;
+  padding: 1px 4px;
+  border: 2px solid var(--surface);
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--surface);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 12px;
+  line-height: 1.1;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.marker[data-more] {
+  z-index: 1;
+}
+
+.marker.away[data-more]::after {
+  opacity: 0.3;
+}
+
 .marker[aria-pressed='true'] {
   z-index: 2;
 }
@@ -843,6 +871,26 @@ header.intro {
   color: var(--ink);
 }
 
+/* On narrow screens the card sits at the bottom of the screen, over the panel */
+
+.member-dock {
+  position: fixed;
+  z-index: 8;
+  left: 0;
+  right: 0;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  display: grid;
+  justify-items: center;
+  padding: 0 12px;
+  pointer-events: none;
+}
+
+.member-dock .member-card-body {
+  width: 100%;
+  max-width: 420px;
+  pointer-events: auto;
+}
+
 /* Globe controls and hint */
 
 .stage-controls {
@@ -853,6 +901,13 @@ header.intro {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.zoom-out {
+  position: absolute;
+  z-index: 6;
+  right: 20px;
+  bottom: 70px;
 }
 
 .pill-button {
@@ -1198,8 +1253,56 @@ header.intro {
     bottom: 32px;
   }
 
+  .zoom-out {
+    bottom: 82px;
+  }
+
   .member-card {
     width: min(340px, calc(100vw - 16px));
+  }
+}
+
+/* A phone held sideways: the title stands beside the globe instead of under it */
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .app:not(.embed) .hint {
+    display: none;
+  }
+
+  .app:not(.embed):not(.panel-open) .stage {
+    --caption: 0px;
+  }
+
+  .app:not(.embed):not(.panel-open) .globe-canvas,
+  .app:not(.embed):not(.panel-open) .markers {
+    inset: 0 0 0 42%;
+    height: auto;
+  }
+
+  .app:not(.embed):not(.panel-open) .topbar::before {
+    display: none;
+  }
+
+  .app:not(.embed) .caption {
+    right: 58%;
+    top: 0;
+    min-height: 0;
+    align-content: center;
+    padding: 40px 0 0 20px;
+    background: none;
+  }
+}
+
+/* With the panel open under it there is little height left, so the globe takes all of it */
+@media (max-width: 860px) and (max-height: 500px) and (orientation: landscape) {
+  .app.panel-open:not(.embed) .globe-canvas,
+  .app.panel-open:not(.embed) .markers {
+    inset: 0 0 24px;
+    height: auto;
+  }
+
+  .app.panel-open:not(.embed) .topbar::before {
+    display: none;
   }
 }
 

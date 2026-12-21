@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore, lazy, Suspense } from 'react';
 import Panel from './components/Panel';
 import MemberCard from './components/MemberCard';
 import { useCards } from './hooks/useCards';
@@ -63,9 +63,17 @@ function readNotice() {
   return NOTICES[type] ? { type, message: NOTICES[type] } : null;
 }
 
+// On narrow screens (and zoomed-in ones) the globe is too short to hold the member card,
+// so the card docks at the bottom of the screen, over the panel
+const NARROW = window.matchMedia('(max-width: 860px)');
+const watchNarrow = onChange => {
+  NARROW.addEventListener('change', onChange);
+  return () => NARROW.removeEventListener('change', onChange);
+};
+
 // On phones the panel covers the globe once scrolled, so bring the globe back into view
 function showGlobe() {
-  if (window.matchMedia('(max-width: 860px)').matches) {
+  if (NARROW.matches) {
     window.scrollTo(0, 0);
   }
 }
@@ -125,6 +133,7 @@ function App() {
 
   const countryCount = useMemo(() => new Set(members.map(countryOf).filter(Boolean)).size, [members]);
   const selected = members.find(member => member.id === selectedId) || null;
+  const docked = useSyncExternalStore(watchNarrow, () => NARROW.matches) && !IS_EMBED;
 
   // Choosing a team (or embedding one) turns the globe to where that team is.
   // A spread-out team averages out near the pole, so keep the view near the equator.
@@ -231,6 +240,8 @@ function App() {
     );
   }
 
+  const card = selected && <MemberCard key={selected.id} member={selected} onClose={() => setSelectedId(null)} />;
+
   return (
     <div className={`app ${IS_EMBED ? 'embed' : ''} ${panelOpen ? 'panel-open' : ''}`}>
       {!IS_EMBED && (
@@ -331,7 +342,7 @@ function App() {
             theme={theme}
             embed={IS_EMBED}
           >
-            {selected && <MemberCard key={selected.id} member={selected} onClose={() => setSelectedId(null)} />}
+            {!docked && card}
           </Globe>
         </Suspense>
         {IS_EMBED && (
@@ -347,6 +358,12 @@ function App() {
           </p>
         )}
       </main>
+
+      {docked && (
+        <div className="member-dock" aria-live="polite">
+          {card}
+        </div>
+      )}
 
       {notice && (
         <div className="toast" role="status">
