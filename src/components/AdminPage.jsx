@@ -82,6 +82,16 @@ function AdminPage({ onBack }) {
   
   const fileInputRef = useRef(null);
   const signingInRef = useRef(false);
+  // Changes whenever the form moves to another member, so an upload or a search started
+  // for one member is dropped instead of landing on the next
+  const formRef = useRef({});
+  const startForm = () => {
+    formRef.current = {};
+    setGeocodeResults([]);
+    setGeocoding(false);
+    setUploading(false);
+    setDraftPreview('');
+  };
 
   // Listen for Firebase auth state changes
   // Nothing one account loaded stays on screen for the next
@@ -93,8 +103,7 @@ function AdminPage({ onBack }) {
     setAvailableImages([]);
     setFormData({ name: '', title: '', university: '', location: '', lat: '', lng: '', image: '' });
     setSelectedCard(null);
-    setGeocodeResults([]);
-    setDraftPreview('');
+    startForm();
     resetGroupForm();
   };
 
@@ -272,12 +281,15 @@ function AdminPage({ onBack }) {
     const query = formData[field].trim();
     setGeocodeField(field);
     if (query.length < 3) { setGeocodeResults([]); return; }
+    const form = formRef.current;
     setGeocoding(true);
     try {
       const res = await okFetch(`${API_BASE}/geocode?q=${encodeURIComponent(query)}`, { headers: await getAuthHeader() });
       const data = await res.json();
+      if (form !== formRef.current) return;
       setGeocodeResults(Array.isArray(data) ? data.filter(r => Number.isFinite(r?.lat) && Number.isFinite(r?.lng)).slice(0, 5) : []);
     } catch {
+      if (form !== formRef.current) return;
       setGeocodeResults([]);
     }
     setGeocoding(false);
@@ -319,6 +331,7 @@ function AdminPage({ onBack }) {
       return;
     }
     
+    const form = formRef.current;
     setUploading(true);
     
     try {
@@ -331,17 +344,18 @@ function AdminPage({ onBack }) {
 
       if (res.ok) {
         const data = await res.json();
+        if (form !== formRef.current) return;
         if (typeof data.image !== 'string' || !data.image.startsWith('draft:')) throw new Error('Unexpected reply');
         setFormData(prev => ({ ...prev, image: data.image }));
         setDraftPreview(photo);
       } else {
         const err = await res.json().catch(() => ({}));
-        alert(err.error || 'Upload failed');
+        if (form === formRef.current) alert(err.error || 'Upload failed');
       }
     } catch {
-      alert('Upload failed');
+      if (form === formRef.current) alert('Upload failed');
     } finally {
-      setUploading(false);
+      if (form === formRef.current) setUploading(false);
       e.target.value = '';
     }
     
@@ -351,8 +365,7 @@ function AdminPage({ onBack }) {
   const resetForm = () => {
     setFormData({ name: '', title: '', university: '', location: '', lat: '', lng: '', image: '' });
     setSelectedCard(null);
-    setGeocodeResults([]);
-    setDraftPreview('');
+    startForm();
   };
 
   const selectCardForEdit = (card) => {
@@ -366,7 +379,7 @@ function AdminPage({ onBack }) {
       lng: card.lng?.toString() || '',
       image: card.image || ''
     });
-    setDraftPreview('');
+    startForm();
   };
 
   const saveCard = async (e) => {
@@ -845,7 +858,7 @@ function AdminPage({ onBack }) {
                 </div>
                 {formData.image && <div className="image-preview"><img src={formData.image.startsWith('draft:') ? draftPreview : getImageUrl(formData.image)} alt="Preview"/></div>}
               </div>
-              <div className="form-actions"><button type="submit" className="primary" disabled={loading}>{loading ? 'Saving...' : (selectedCard ? 'Update' : 'Add Member')}</button>{selectedCard && <button type="button" className="secondary" onClick={resetForm}>Cancel</button>}</div>
+              <div className="form-actions"><button type="submit" className="primary" disabled={loading || uploading}>{loading ? 'Saving...' : (selectedCard ? 'Update' : 'Add Member')}</button>{selectedCard && <button type="button" className="secondary" onClick={resetForm}>Cancel</button>}</div>
             </form>
           </div>
           

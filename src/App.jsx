@@ -1,23 +1,21 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
 import Panel from './components/Panel';
 import MemberCard from './components/MemberCard';
+import ErrorBoundary from './components/ErrorBoundary';
 import { useCards } from './hooks/useCards';
 import { useGroups } from './hooks/useGroups';
 import { countryOf, centroid, teamLabel } from './utils/stats';
+import { loadOrReload } from './utils/loadOnce';
 
-// A new deploy removes the old build's files; reload to pick up the new one
-const reloadOnMissing = load => () =>
-  load().catch(() => {
-    window.location.reload();
-    return new Promise(() => {});
-  });
+const reloadOnMissing = (name, load) => () =>
+  loadOrReload(name, load, { storage: () => sessionStorage, reload: () => window.location.reload() });
 
 // three.js is most of the code, so the globe arrives on its own while the rest of the page shows.
 // The build preloads its file alongside the main one (see vite.config.js).
-const Globe = lazy(reloadOnMissing(() => import('./components/Globe')));
+const Globe = lazy(reloadOnMissing('globe', () => import('./components/Globe')));
 
 // The admin page pulls in Firebase, so it loads only when opened
-const AdminPage = lazy(reloadOnMissing(() => import('./components/AdminPage')));
+const AdminPage = lazy(reloadOnMissing('admin', () => import('./components/AdminPage')));
 
 
 const params = new URLSearchParams(window.location.search);
@@ -83,6 +81,7 @@ function App() {
   const [focus, setFocus] = useState(null);
   const [notice, setNotice] = useState(null);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [globeFailed, setGlobeFailed] = useState(false);
   const [theme, setTheme] = useState(() =>
     (params.get('theme') || savedTheme()) === 'dark' ? 'dark' : 'light'
   );
@@ -219,17 +218,31 @@ function App() {
 
   if (page === 'admin') {
     return (
-      <Suspense fallback={null}>
-        <AdminPage
-          onBack={() => {
-            setPage('globe');
-            refetch();
-            refetchGroups();
-          }}
-        />
-      </Suspense>
+      <ErrorBoundary
+        fallback={
+          <div className="load-failed">
+            <p role="alert">The admin page could not be shown.</p>
+            <button className="pill-button solid" onClick={() => window.location.reload()}>
+              Back to the globe
+            </button>
+          </div>
+        }
+      >
+        <Suspense fallback={null}>
+          <AdminPage
+            onBack={() => {
+              setPage('globe');
+              setGlobeFailed(false);
+              refetch();
+              refetchGroups();
+            }}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
+
+  const memberCard = selected && <MemberCard key={selected.id} member={selected} onClose={() => setSelectedId(null)} />;
 
   return (
     <div className={`app ${IS_EMBED ? 'embed' : ''} ${panelOpen ? 'panel-open' : ''}`}>
@@ -277,19 +290,21 @@ function App() {
           </header>
         )}
 
-        <div className="stage-controls">
-          <button
-            className="round-button"
-            onClick={() => setAutoRotate(on => !on)}
-            aria-pressed={autoRotate}
-            aria-label="Rotate the globe"
-            title={autoRotate ? 'Pause rotation' : 'Rotate the globe'}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              {autoRotate ? <path d="M6 4h4v16H6zM14 4h4v16h-4z" /> : <path d="M7 4v16l13-8z" />}
-            </svg>
-          </button>
-        </div>
+        {!globeFailed && (
+          <div className="stage-controls">
+            <button
+              className="round-button"
+              onClick={() => setAutoRotate(on => !on)}
+              aria-pressed={autoRotate}
+              aria-label="Rotate the globe"
+              title={autoRotate ? 'Pause rotation' : 'Rotate the globe'}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                {autoRotate ? <path d="M6 4h4v16H6zM14 4h4v16h-4z" /> : <path d="M7 4v16l13-8z" />}
+              </svg>
+            </button>
+          </div>
+        )}
 
         {!IS_EMBED && (
           <div className="caption">
@@ -320,20 +335,29 @@ function App() {
           </div>
         )}
 
-        <Suspense fallback={null}>
-          <Globe
-            members={members}
-            selectedId={selected?.id}
-            onSelect={selectMember}
-            autoRotate={autoRotate}
-            focus={focus}
-            country={country}
-            theme={theme}
-            embed={IS_EMBED}
-          >
-            {selected && <MemberCard key={selected.id} member={selected} onClose={() => setSelectedId(null)} />}
-          </Globe>
-        </Suspense>
+        <ErrorBoundary
+          onError={() => setGlobeFailed(true)}
+          fallback={
+            <div className="globe-failed">
+              {memberCard || <p role="alert">The 3D globe could not start in this browser.</p>}
+            </div>
+          }
+        >
+          <Suspense fallback={null}>
+            <Globe
+              members={members}
+              selectedId={selected?.id}
+              onSelect={selectMember}
+              autoRotate={autoRotate}
+              focus={focus}
+              country={country}
+              theme={theme}
+              embed={IS_EMBED}
+            >
+              {memberCard}
+            </Globe>
+          </Suspense>
+        </ErrorBoundary>
         {IS_EMBED && (
           <p className="embed-caption">
             <img src={`${BASE}anking-icon.svg`} alt="AnKing" />
@@ -341,7 +365,7 @@ function App() {
           </p>
         )}
 
-        {!IS_EMBED && (
+        {!IS_EMBED && !globeFailed && (
           <p className="hint">
             {TOUCH ? 'Drag to turn. Tap a photo to see who it is.' : 'Drag to turn. Click a photo to see who it is.'}
           </p>

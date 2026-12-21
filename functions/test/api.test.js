@@ -180,11 +180,13 @@ describe('access requests and emailed links', () => {
   test('opening the emailed link changes nothing, and the page is locked down', async () => {
     await call('POST', '/auth/request', { token: strangerToken });
     const link = linkFrom(mailer.sent[0].html);
+    assert.equal(link.origin + link.pathname, 'https://api-efgn5mw6aq-uc.a.run.app/auth/email-action');
     const res = await call('GET', `/auth/email-action${link.search}`);
     assert.equal(res.status, 200);
     assert.equal(db.read('users/stranger@example.com').status, 'pending');
     assert.match(res.headers.get('content-security-policy'), /default-src 'none'/);
     assert.match(res.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+    assert.match(res.headers.get('content-security-policy'), /form-action 'self' https:\/\/gauerle\.github\.io;/);
     assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
     assert.equal(res.headers.get('cache-control'), 'no-store');
     assert.doesNotMatch(await res.text(), /<script/i);

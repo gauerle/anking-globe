@@ -6,6 +6,8 @@ const { rateLimit } = require('express-rate-limit');
 const crypto = require('crypto');
 
 const SITE_URL = 'https://gauerle.github.io/anking-globe/';
+// This API's public address, the same one the site calls
+const API_URL = 'https://api-efgn5mw6aq-uc.a.run.app';
 const SITE_ORIGIN = 'https://gauerle.github.io';
 const DEV_ORIGINS = ['http://localhost:5173', 'http://localhost:3000'];
 
@@ -74,8 +76,6 @@ function createApp({
   const getBucket = typeof bucket === 'function' ? bucket : () => bucket;
   const photosUrl = () => `https://storage.googleapis.com/${getBucket().name}/cards/`;
 
-  // req.protocol reads X-Forwarded-Proto from the Google front end
-  app.set('trust proxy', true);
   app.disable('x-powered-by');
 
   // The API answers JSON only, so nothing it sends may run as a page, be framed or be cached by a proxy
@@ -336,21 +336,14 @@ function createApp({
     }
   }
 
-  // Base URL of this API as the caller reached it; cloudfunctions.net URLs carry the function name as a path prefix
-  function apiBaseUrl(req) {
-    const host = req.get('host');
-    const prefix = host.endsWith('.cloudfunctions.net') ? '/api' : '';
-    return `${req.protocol}://${host}${prefix}`;
-  }
-
-  async function sendAccessRequestEmail(baseUrl, actionToken, userEmail, userName) {
+  async function sendAccessRequestEmail(actionToken, userEmail, userName) {
     const admins = await getAdmins();
     if (admins.length === 0) {
       log.log('No admin emails configured');
       return false;
     }
 
-    const actionUrl = action => `${baseUrl}/auth/email-action?` + new URLSearchParams({ action, email: userEmail, token: actionToken }).toString();
+    const actionUrl = action => `${API_URL}/auth/email-action?` + new URLSearchParams({ action, email: userEmail, token: actionToken }).toString();
 
     // Blind copies, so no admin learns the others' addresses
     return mailer.send({
@@ -441,7 +434,7 @@ function createApp({
       }
 
       await audit(req.user, 'access.request', email);
-      const emailSent = await sendAccessRequestEmail(apiBaseUrl(req), actionToken, email, name);
+      const emailSent = await sendAccessRequestEmail(actionToken, email, name);
       res.json({ status: 'pending', emailSent });
     } catch (error) {
       next(error);
@@ -511,7 +504,8 @@ function createApp({
   const actionPageHeaders = (req, res, next) => {
     res.set(
       'Content-Security-Policy',
-      "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+      // Chrome applies form-action to the redirect that follows the form too, and that goes to the site
+      `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${SITE_ORIGIN}; frame-ancestors 'none'; base-uri 'none'`
     );
     next();
   };
