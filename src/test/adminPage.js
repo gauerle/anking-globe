@@ -83,8 +83,9 @@ function createApi({ cards = [], images = [] } = {}) {
 
   api.fetch = async (url, { method = 'GET', headers = {}, body } = {}) => {
     if (method === 'HEAD' && url.startsWith(PHOTOS)) return new Response(null, { headers: { 'content-length': '1000' } });
-    if (!url.startsWith(API)) throw new Error(`Unexpected request: ${method} ${url}`);
-    const path = url.slice(API.length);
+    const { origin, pathname, search } = new URL(url);
+    if (origin !== API) throw new Error(`Unexpected request: ${method} ${url}`);
+    const path = pathname + search;
     const data = body && JSON.parse(body);
     api.requests.push({ method, path, body: data, token: headers.Authorization });
 
