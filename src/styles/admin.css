@@ -651,13 +651,24 @@
   text-overflow: ellipsis;
 }
 
-.coord-cell {
-  color: var(--slate);
-  font-variant-numeric: tabular-nums;
-}
-
 .actions-cell {
   white-space: nowrap;
+}
+
+/* Edit and Delete stay in view while a wide table scrolls under them */
+.admin-table-panel tbody tr {
+  background: var(--white);
+}
+
+.admin-table-panel th:last-child,
+.actions-cell {
+  position: sticky;
+  right: 0;
+  background: inherit;
+}
+
+.admin-table-panel th:last-child {
+  background: var(--white);
 }
 
 .actions-cell button + button {
