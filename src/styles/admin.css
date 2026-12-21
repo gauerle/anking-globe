@@ -410,6 +410,10 @@
   margin-bottom: 16px;
 }
 
+.admin-form-panel {
+  scroll-margin-top: 16px;
+}
+
 .form-group {
   position: relative;
   display: flex;
@@ -455,6 +459,11 @@
 
 .geocode-loading {
   font-size: 12px;
+  color: var(--slate);
+}
+
+.location-hint {
+  font-size: 13px;
   color: var(--slate);
 }
 

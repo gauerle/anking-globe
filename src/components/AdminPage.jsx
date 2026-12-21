@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 
 import { auth, signInWithGoogle, signOutUser, getCurrentToken } from '../config/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { API_BASE, getImageUrl, getAvatarUrl, cleanCards, cleanGroups, cleanUsers } from '../utils/api';
+import { EMPTY_GROUP, EMPTY_MEMBER, changeLocation, hasChanges } from '../utils/memberForm';
 import '../styles/admin.css';
 
 const Poster = lazy(() => import('./Poster'));
@@ -58,7 +59,9 @@ function AdminPage({ onBack }) {
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   
-  const [formData, setFormData] = useState({ name: '', title: '', university: '', location: '', lat: '', lng: '', image: '' });
+  const [formData, setFormData] = useState(EMPTY_MEMBER);
+  const [savedForm, setSavedForm] = useState(EMPTY_MEMBER); // the form as it was opened, to notice unsaved changes
+  const [place, setPlace] = useState(EMPTY_MEMBER); // the last location known to match its coordinates
   const [geocodeResults, setGeocodeResults] = useState([]);
   const [geocoding, setGeocoding] = useState(false);
   const [geocodeField, setGeocodeField] = useState(null);
@@ -77,11 +80,49 @@ function AdminPage({ onBack }) {
   // Groups state
   const [groups, setGroups] = useState([]);
   const [selectedGroup, setSelectedGroup] = useState(null);
-  const [groupFormData, setGroupFormData] = useState({ name: '', color: '#9333ea', memberIds: [] });
+  const [groupFormData, setGroupFormData] = useState(EMPTY_GROUP);
+  const [savedGroupForm, setSavedGroupForm] = useState(EMPTY_GROUP);
   const [groupsLoading, setGroupsLoading] = useState(false);
   
   const fileInputRef = useRef(null);
   const signingInRef = useRef(false);
+  const formPanelRef = useRef(null);
+
+  // Puts a member or subgroup in its form, as saved
+  const openForm = (form) => {
+    setFormData(form);
+    setSavedForm(form);
+    setPlace(form);
+  };
+  const openGroupForm = (form) => {
+    setGroupFormData(form);
+    setSavedGroupForm(form);
+  };
+
+  const memberChanged = hasChanges(formData, savedForm);
+  const groupChanged = hasChanges(groupFormData, savedGroupForm);
+  const unsaved = memberChanged || groupChanged;
+
+  const mayDiscard = (changed, name) =>
+    !changed || confirm(name ? `Discard your unsaved changes to ${name}?` : 'Discard your unsaved changes?');
+
+  const leave = () => {
+    if (mayDiscard(unsaved)) onBack();
+  };
+
+  // Closing the tab, reloading or going back in the browser would lose them too
+  useEffect(() => {
+    if (!unsaved) return undefined;
+    const warn = event => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [unsaved]);
+
+  // The form is above the list on a phone, and can be scrolled away on any screen
+  const showForm = () => {
+    const panel = formPanelRef.current;
+    if (panel && panel.getBoundingClientRect().top < 0) panel.scrollIntoView();
+  };
 
   // Listen for Firebase auth state changes
   // Nothing one account loaded stays on screen for the next
@@ -91,7 +132,7 @@ function AdminPage({ onBack }) {
     setApprovedUsers([]);
     setShowUserManagement(false);
     setAvailableImages([]);
-    setFormData({ name: '', title: '', university: '', location: '', lat: '', lng: '', image: '' });
+    openForm(EMPTY_MEMBER);
     setSelectedCard(null);
     setGeocodeResults([]);
     setDraftPreview('');
@@ -291,17 +332,18 @@ function AdminPage({ onBack }) {
   };
 
   const selectGeocode = (result) => {
-    setFormData(prev => ({
-      ...prev,
+    const found = {
       location: parseLocation(result.address) || result.display_name,
       lat: result.lat.toString(),
       lng: result.lng.toString()
-    }));
+    };
+    setFormData(prev => ({ ...prev, ...found }));
+    setPlace(found);
     setGeocodeResults([]);
   };
 
   const handleFormChange = (field, value) => {
-    setFormData(prev => ({ ...prev, [field]: value }));
+    setFormData(prev => (field === 'location' ? changeLocation(prev, place, value) : { ...prev, [field]: value }));
     if (field === 'image') setDraftPreview('');
   };
 
@@ -349,15 +391,19 @@ function AdminPage({ onBack }) {
   };
 
   const resetForm = () => {
-    setFormData({ name: '', title: '', university: '', location: '', lat: '', lng: '', image: '' });
+    openForm(EMPTY_MEMBER);
     setSelectedCard(null);
     setGeocodeResults([]);
     setDraftPreview('');
   };
 
   const selectCardForEdit = (card) => {
+    showForm();
+    // Choosing the member already in the form keeps what was typed
+    if (memberChanged && selectedCard?.id === card.id) return;
+    if (!mayDiscard(memberChanged, savedForm.name)) return;
     setSelectedCard(card);
-    setFormData({
+    openForm({
       name: card.name || '',
       title: card.title || '',
       university: card.university || '',
@@ -423,13 +469,16 @@ function AdminPage({ onBack }) {
   // ============ Groups Functions ============
   
   const resetGroupForm = () => {
-    setGroupFormData({ name: '', color: '#9333ea', memberIds: [] });
+    openGroupForm(EMPTY_GROUP);
     setSelectedGroup(null);
   };
 
   const selectGroupForEdit = (group) => {
+    showForm();
+    if (groupChanged && selectedGroup?.id === group.id) return;
+    if (!mayDiscard(groupChanged, savedGroupForm.name)) return;
     setSelectedGroup(group);
-    setGroupFormData({
+    openGroupForm({
       name: group.name || '',
       color: group.color || '#9333ea',
       memberIds: group.memberIds || []
@@ -646,7 +695,7 @@ function AdminPage({ onBack }) {
   return (
     <div className="admin-page">
       <div className="admin-header">
-        <button className="back-button" onClick={onBack}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to Globe</button>
+        <button className="back-button" onClick={leave}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to Globe</button>
         <img src={import.meta.env.BASE_URL + 'anking-logo.svg'} alt="AnKing" className="admin-logo"/>
         <h1>Member Management</h1>
         <div className="admin-user">
@@ -811,7 +860,7 @@ function AdminPage({ onBack }) {
       {/* Members Tab Content */}
       {activeTab === 'members' && (
         <div className="admin-content">
-          <div className="admin-form-panel">
+          <div className="admin-form-panel" ref={formPanelRef}>
             <h2>{selectedCard ? 'Edit Member' : 'Add New Member'}</h2>
             <form onSubmit={saveCard}>
               <div className="form-group"><label>Name *</label><input type="text" value={formData.name} onChange={e => handleFormChange('name', e.target.value)} placeholder="John Doe" required/></div>
@@ -825,6 +874,7 @@ function AdminPage({ onBack }) {
                 <div className="geocode-row"><input type="text" value={formData.location} onChange={e => handleFormChange('location', e.target.value)} onKeyDown={searchOnEnter('location')} placeholder="Boston, MA, USA" required/><button type="button" className="upload-btn" onClick={() => geocodeLocation('location')} disabled={geocoding}>Search</button></div>
                 {geocoding && geocodeField === 'location' && <div className="geocode-loading">Searching...</div>}
                 {geocodeResults.length > 0 && geocodeField === 'location' && <ul className="geocode-results">{geocodeResults.map((r,i) => <li key={i} onClick={() => selectGeocode(r)}><span className="result-name">{r.display_name}</span><span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span></li>)}<li className="geocode-credit">Search by <a href="https://nominatim.openstreetmap.org/" target="_blank" rel="noopener noreferrer">Nominatim</a>, data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a></li></ul>}
+                {formData.location.trim() && !formData.lat && !formData.lng && <p className="location-hint" role="status">Press Search and pick a result to place the pin.</p>}
               </div>
               <div className="form-row">
                 <div className="form-group"><label>Latitude *</label><input type="number" step="any" value={formData.lat} onChange={e => handleFormChange('lat', e.target.value)} placeholder="42.3601" required/></div>
@@ -868,7 +918,7 @@ function AdminPage({ onBack }) {
       {/* Groups Tab Content */}
       {activeTab === 'groups' && (
         <div className="admin-content">
-          <div className="admin-form-panel">
+          <div className="admin-form-panel" ref={formPanelRef}>
             <h2>{selectedGroup ? 'Edit Subgroup' : 'Create Subgroup'}</h2>
             <form onSubmit={saveGroup}>
               <div className="form-group">
