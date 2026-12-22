@@ -1,8 +1,10 @@
-import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
 import { auth, signInWithGoogle, signOutUser, getCurrentToken } from '../config/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { API_BASE, getImageUrl, getAvatarUrl, cleanCards, cleanGroups, cleanUsers } from '../utils/api';
 import { EMPTY_GROUP, EMPTY_MEMBER, changeLocation, hasChanges } from '../utils/memberForm';
+import { byName, matchesSearch } from '../utils/search';
+import { teamLabel } from '../utils/stats';
 import '../styles/admin.css';
 
 const Poster = lazy(() => import('./Poster'));
@@ -46,7 +48,7 @@ async function shrinkImage(file, maxSide = PHOTO_SIDE) {
   return canvas.toDataURL('image/jpeg', 0.85);
 }
 
-function AdminPage({ onBack }) {
+function AdminPage({ onBack, mayLeave }) {
   const [authStatus, setAuthStatus] = useState('checking');
   const [isAdmin, setIsAdmin] = useState(false);
   const [currentUser, setCurrentUser] = useState(null);
@@ -65,6 +67,7 @@ function AdminPage({ onBack }) {
   const [geocodeResults, setGeocodeResults] = useState([]);
   const [geocoding, setGeocoding] = useState(false);
   const [geocodeField, setGeocodeField] = useState(null);
+  const [geocodeNote, setGeocodeNote] = useState(''); // why a place search shows no results
   const [availableImages, setAvailableImages] = useState([]);
   // A just-uploaded photo stays private until the card is saved, so its preview is the local copy
   const [draftPreview, setDraftPreview] = useState('');
@@ -83,6 +86,13 @@ function AdminPage({ onBack }) {
   const [groupFormData, setGroupFormData] = useState(EMPTY_GROUP);
   const [savedGroupForm, setSavedGroupForm] = useState(EMPTY_GROUP);
   const [groupsLoading, setGroupsLoading] = useState(false);
+
+  // The lists are in name order, narrowed by what is typed above them
+  const [memberQuery, setMemberQuery] = useState('');
+  const [pickQuery, setPickQuery] = useState('');
+  const sortedCards = useMemo(() => [...cards].sort(byName), [cards]);
+  const listedCards = sortedCards.filter(card => matchesSearch(card, memberQuery));
+  const pickableCards = sortedCards.filter(card => matchesSearch(card, pickQuery));
   
   const fileInputRef = useRef(null);
   const signingInRef = useRef(false);
@@ -93,6 +103,7 @@ function AdminPage({ onBack }) {
     setFormData(form);
     setSavedForm(form);
     setPlace(form);
+    setGeocodeNote('');
   };
   const openGroupForm = (form) => {
     setGroupFormData(form);
@@ -109,6 +120,14 @@ function AdminPage({ onBack }) {
   const leave = () => {
     if (mayDiscard(unsaved)) onBack();
   };
+  // Asked by the browser's Back button, which leaves without pressing anything here
+  useEffect(() => {
+    if (!mayLeave) return undefined;
+    mayLeave.current = () => mayDiscard(unsaved);
+    return () => {
+      mayLeave.current = null;
+    };
+  }, [mayLeave, unsaved]);
 
   // Closing the tab, reloading or going back in the browser would lose them too
   useEffect(() => {
@@ -282,6 +301,7 @@ function AdminPage({ onBack }) {
   };
 
   const denyUser = async (email) => {
+    if (!confirm(`Deny access for ${email}? Their request is removed.`)) return;
     try {
       await okFetch(`${API_BASE}/users/${encodeURIComponent(email)}`, {
         method: 'DELETE',
@@ -312,14 +332,18 @@ function AdminPage({ onBack }) {
   const geocodeLocation = async (field) => {
     const query = formData[field].trim();
     setGeocodeField(field);
-    if (query.length < 3) { setGeocodeResults([]); return; }
+    setGeocodeNote('');
+    if (query.length < 3) { setGeocodeResults([]); setGeocodeNote('Type at least 3 letters to search.'); return; }
     setGeocoding(true);
     try {
       const res = await okFetch(`${API_BASE}/geocode?q=${encodeURIComponent(query)}`, { headers: await getAuthHeader() });
       const data = await res.json();
-      setGeocodeResults(Array.isArray(data) ? data.filter(r => Number.isFinite(r?.lat) && Number.isFinite(r?.lng)).slice(0, 5) : []);
+      const found = Array.isArray(data) ? data.filter(r => Number.isFinite(r?.lat) && Number.isFinite(r?.lng)).slice(0, 5) : [];
+      setGeocodeResults(found);
+      if (found.length === 0) setGeocodeNote('No places found. Check the spelling, or try the city and country.');
     } catch {
       setGeocodeResults([]);
+      setGeocodeNote('The search did not work. Try again in a moment.');
     }
     setGeocoding(false);
   };
@@ -345,6 +369,7 @@ function AdminPage({ onBack }) {
   const handleFormChange = (field, value) => {
     setFormData(prev => (field === 'location' ? changeLocation(prev, place, value) : { ...prev, [field]: value }));
     if (field === 'image') setDraftPreview('');
+    if (field === geocodeField) setGeocodeNote('');
   };
 
   const handleImageUpload = async (e) => {
@@ -444,6 +469,8 @@ function AdminPage({ onBack }) {
         const published = formData.image.startsWith('draft:');
         resetForm();
         loadCards();
+        setNotification({ type: 'success', message: `${selectedCard ? 'Saved' : 'Added'} ${formData.name}` });
+        setTimeout(() => setNotification(null), 3000);
         if (published) loadImages();
       } else {
         const err = await res.json();
@@ -456,11 +483,14 @@ function AdminPage({ onBack }) {
   };
 
   const deleteCard = async (id) => {
-    if (!confirm('Delete this member?')) return;
+    const name = cards.find(card => card.id === id)?.name;
+    if (!confirm(`Delete ${name}? This cannot be undone.`)) return;
     try {
       await okFetch(`${API_BASE}/cards/${id}`, { method: 'DELETE', headers: await getAuthHeader() });
       loadCards();
       if (selectedCard?.id === id) resetForm();
+      setNotification({ type: 'success', message: `Deleted ${name}` });
+      setTimeout(() => setNotification(null), 3000);
     } catch {
       alert('Delete failed');
     }
@@ -497,7 +527,7 @@ function AdminPage({ onBack }) {
   const saveGroup = async (e) => {
     e.preventDefault();
     if (!groupFormData.name) {
-      alert('Please enter a group name');
+      alert('Please enter a team name');
       return;
     }
     
@@ -516,7 +546,7 @@ function AdminPage({ onBack }) {
       if (res.ok) {
         resetGroupForm();
         loadGroups();
-        setNotification({ type: 'success', message: selectedGroup ? 'Group updated' : 'Group created' });
+        setNotification({ type: 'success', message: selectedGroup ? 'Team updated' : 'Team created' });
         setTimeout(() => setNotification(null), 3000);
       } else {
         const err = await res.json();
@@ -529,12 +559,12 @@ function AdminPage({ onBack }) {
   };
 
   const deleteGroup = async (id) => {
-    if (!confirm('Delete this group?')) return;
+    if (!confirm(`Delete the team ${groups.find(group => group.id === id)?.name}? Its members stay on the globe.`)) return;
     try {
       await okFetch(`${API_BASE}/groups/${id}`, { method: 'DELETE', headers: await getAuthHeader() });
       loadGroups();
       if (selectedGroup?.id === id) resetGroupForm();
-      setNotification({ type: 'success', message: 'Group deleted' });
+      setNotification({ type: 'success', message: 'Team deleted' });
       setTimeout(() => setNotification(null), 3000);
     } catch {
       alert('Delete failed');
@@ -543,7 +573,11 @@ function AdminPage({ onBack }) {
 
   // Export image: null while closed, else 'all' or a group id
   const [exportTeam, setExportTeam] = useState(null);
-  const closeExport = useCallback(() => setExportTeam(null), []);
+  const exportEdits = useRef({}); // a title or subtitle typed for this export
+  const closeExport = useCallback(() => {
+    exportEdits.current = {};
+    setExportTeam(null);
+  }, []);
   const exportGroup = groups.find(g => g.id === exportTeam);
   const exportMembers = exportGroup ? cards.filter(card => exportGroup.memberIds?.includes(card.id)) : cards;
 
@@ -626,9 +660,8 @@ function AdminPage({ onBack }) {
   };
 
   const getEmbedGroupName = () => {
-    if (embedGroup === 'all') return 'All Members';
     const group = groups.find(g => g.id === embedGroup);
-    return group ? group.name : 'All Members';
+    return group ? teamLabel(group.name) : 'AnKing team';
   };
 
   const generateIframeCode = () => {
@@ -749,6 +782,7 @@ function AdminPage({ onBack }) {
             teamId={exportTeam}
             onTeam={setExportTeam}
             theme="light"
+            edits={exportEdits}
             onClose={closeExport}
           />
         </Suspense>
@@ -764,13 +798,13 @@ function AdminPage({ onBack }) {
             </p>
             
             <div className="embed-setting">
-              <label>Group to display:</label>
+              <label>Team to display:</label>
               <select 
                 value={embedGroup} 
                 onChange={e => setEmbedGroup(e.target.value)}
                 className="embed-group-select"
               >
-                <option value="all">All Members</option>
+                <option value="all">Everyone</option>
                 {groups.map(g => (
                   <option key={g.id} value={g.id}>{g.name}</option>
                 ))}
@@ -841,7 +875,7 @@ function AdminPage({ onBack }) {
             <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
             <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
           </svg>
-          Add Members
+          Members
         </button>
         <button 
           className={`admin-tab ${activeTab === 'groups' ? 'active' : ''}`}
@@ -853,7 +887,7 @@ function AdminPage({ onBack }) {
             <rect x="14" y="14" width="7" height="7"/>
             <rect x="3" y="14" width="7" height="7"/>
           </svg>
-          Subgroups
+          Teams
         </button>
       </div>
 
@@ -863,22 +897,24 @@ function AdminPage({ onBack }) {
           <div className="admin-form-panel" ref={formPanelRef}>
             <h2>{selectedCard ? 'Edit Member' : 'Add New Member'}</h2>
             <form onSubmit={saveCard}>
-              <div className="form-group"><label>Name *</label><input type="text" value={formData.name} onChange={e => handleFormChange('name', e.target.value)} placeholder="John Doe" required/></div>
-              <div className="form-group"><label>Title / Role</label><input type="text" value={formData.title} onChange={e => handleFormChange('title', e.target.value)} placeholder="Medical Student..."/></div>
+              <div className="form-group"><label>Name *</label><input type="text" maxLength={120} value={formData.name} onChange={e => handleFormChange('name', e.target.value)} placeholder="John Doe" required/></div>
+              <div className="form-group"><label>Title / Role</label><input type="text" maxLength={120} value={formData.title} onChange={e => handleFormChange('title', e.target.value)} placeholder="Medical Student..."/></div>
               <div className="form-group"><label>University</label>
-                <div className="geocode-row"><input type="text" value={formData.university} onChange={e => handleFormChange('university', e.target.value)} onKeyDown={searchOnEnter('university')} placeholder="e.g. Harvard Medical School"/><button type="button" className="upload-btn" onClick={() => geocodeLocation('university')} disabled={geocoding}>Search</button></div>
+                <div className="geocode-row"><input type="text" maxLength={200} value={formData.university} onChange={e => handleFormChange('university', e.target.value)} onKeyDown={searchOnEnter('university')} placeholder="e.g. Harvard Medical School"/><button type="button" className="upload-btn" onClick={() => geocodeLocation('university')} disabled={geocoding}>Find location</button></div>
                 {geocoding && geocodeField === 'university' && <div className="geocode-loading">Searching...</div>}
+                {geocodeNote && geocodeField === 'university' && <p className="location-hint">{geocodeNote}</p>}
                 {geocodeResults.length > 0 && geocodeField === 'university' && <ul className="geocode-results">{geocodeResults.map((r,i) => <li key={i} onClick={() => selectGeocode(r)}><span className="result-name">{r.display_name}</span><span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span></li>)}<li className="geocode-credit">Search by <a href="https://nominatim.openstreetmap.org/" target="_blank" rel="noopener noreferrer">Nominatim</a>, data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a></li></ul>}
               </div>
               <div className="form-group"><label>Location * (City, Region, Country)</label>
-                <div className="geocode-row"><input type="text" value={formData.location} onChange={e => handleFormChange('location', e.target.value)} onKeyDown={searchOnEnter('location')} placeholder="Boston, MA, USA" required/><button type="button" className="upload-btn" onClick={() => geocodeLocation('location')} disabled={geocoding}>Search</button></div>
+                <div className="geocode-row"><input type="text" maxLength={200} value={formData.location} onChange={e => handleFormChange('location', e.target.value)} onKeyDown={searchOnEnter('location')} placeholder="Boston, MA, USA" required/><button type="button" className="upload-btn" onClick={() => geocodeLocation('location')} disabled={geocoding}>Search</button></div>
                 {geocoding && geocodeField === 'location' && <div className="geocode-loading">Searching...</div>}
+                {geocodeNote && geocodeField === 'location' && <p className="location-hint">{geocodeNote}</p>}
                 {geocodeResults.length > 0 && geocodeField === 'location' && <ul className="geocode-results">{geocodeResults.map((r,i) => <li key={i} onClick={() => selectGeocode(r)}><span className="result-name">{r.display_name}</span><span className="result-coords">{r.lat.toFixed(4)}, {r.lng.toFixed(4)}</span></li>)}<li className="geocode-credit">Search by <a href="https://nominatim.openstreetmap.org/" target="_blank" rel="noopener noreferrer">Nominatim</a>, data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a></li></ul>}
-                {formData.location.trim() && !formData.lat && !formData.lng && <p className="location-hint" role="status">Press Search and pick a result to place the pin.</p>}
+                {formData.location.trim() && !formData.lat && !formData.lng && !(geocodeNote && geocodeField === 'location') && <p className="location-hint" role="status">Press Search and pick a result to place the pin.</p>}
               </div>
               <div className="form-row">
-                <div className="form-group"><label>Latitude *</label><input type="number" step="any" value={formData.lat} onChange={e => handleFormChange('lat', e.target.value)} placeholder="42.3601" required/></div>
-                <div className="form-group"><label>Longitude *</label><input type="number" step="any" value={formData.lng} onChange={e => handleFormChange('lng', e.target.value)} placeholder="-71.0589" required/></div>
+                <div className="form-group"><label>Latitude *</label><input type="number" step="any" min="-90" max="90" value={formData.lat} onChange={e => handleFormChange('lat', e.target.value)} placeholder="42.3601" required/></div>
+                <div className="form-group"><label>Longitude *</label><input type="number" step="any" min="-180" max="180" value={formData.lng} onChange={e => handleFormChange('lng', e.target.value)} placeholder="-71.0589" required/></div>
               </div>
               <div className="form-group">
                 <label>Profile Image</label>
@@ -900,15 +936,17 @@ function AdminPage({ onBack }) {
           </div>
           
           <div className="admin-table-panel">
-            <div className="table-header"><h2>Members ({cards.length})</h2></div>
+            <div className="table-header"><h2>Members ({cards.length})</h2>
+              {cards.length > 0 && <input className="list-search" type="search" value={memberQuery} onChange={e => setMemberQuery(e.target.value)} placeholder="Search members" aria-label="Search members"/>}
+            </div>
             <div className="table-container">
               <table><thead><tr><th>Image</th><th>Name</th><th>Title</th><th>University</th><th>Location</th><th>Lat</th><th>Lng</th><th>Actions</th></tr></thead>
-                <tbody>{cards.map(c => <tr key={c.id} className={selectedCard?.id === c.id ? 'selected' : ''} onClick={() => selectCardForEdit(c)}>
+                <tbody>{listedCards.map(c => <tr key={c.id} className={selectedCard?.id === c.id ? 'selected' : ''} onClick={() => selectCardForEdit(c)}>
                   <td className="img-cell">{c.image ? <img src={getImageUrl(c.image)} alt={c.name}/> : <div className="no-image">?</div>}</td>
                   <td className="name-cell">{c.name}</td><td>{c.title || '-'}</td><td className="uni-cell">{c.university || '-'}</td><td className="location-cell">{c.location}</td>
                   <td className="coord-cell">{c.lat?.toFixed(2)}</td><td className="coord-cell">{c.lng?.toFixed(2)}</td>
                   <td className="actions-cell"><button className="edit-btn" onClick={e => { e.stopPropagation(); selectCardForEdit(c); }}>Edit</button><button className="delete-btn" onClick={e => { e.stopPropagation(); deleteCard(c.id); }}>Delete</button></td>
-                </tr>)}{cards.length === 0 && <tr><td colSpan="8" className="empty-row">No members yet.</td></tr>}</tbody>
+                </tr>)}{cards.length === 0 && <tr><td colSpan="8" className="empty-row">No members yet.</td></tr>}{cards.length > 0 && listedCards.length === 0 && <tr><td colSpan="8" className="empty-row">Nobody matches “{memberQuery.trim()}”.</td></tr>}</tbody>
               </table>
             </div>
           </div>
@@ -919,10 +957,10 @@ function AdminPage({ onBack }) {
       {activeTab === 'groups' && (
         <div className="admin-content">
           <div className="admin-form-panel" ref={formPanelRef}>
-            <h2>{selectedGroup ? 'Edit Subgroup' : 'Create Subgroup'}</h2>
+            <h2>{selectedGroup ? 'Edit Team' : 'Create Team'}</h2>
             <form onSubmit={saveGroup}>
               <div className="form-group">
-                <label>Group Name *</label>
+                <label>Team Name *</label>
                 <input 
                   type="text" 
                   value={groupFormData.name} 
@@ -934,8 +972,9 @@ function AdminPage({ onBack }) {
               
               <div className="form-group">
                 <label>Members ({groupFormData.memberIds.length} selected)</label>
+                {cards.length > 0 && <input className="list-search" type="search" value={pickQuery} onChange={e => setPickQuery(e.target.value)} onKeyDown={e => e.key === 'Enter' && e.preventDefault()} placeholder="Search members" aria-label="Search members to add"/>}
                 <div className="member-select-list">
-                  {cards.map(card => (
+                  {pickableCards.map(card => (
                     <label key={card.id} className="member-select-item">
                       <input
                         type="checkbox"
@@ -946,13 +985,14 @@ function AdminPage({ onBack }) {
                       <span className="member-select-location">{card.location}</span>
                     </label>
                   ))}
+                  {cards.length > 0 && pickableCards.length === 0 && <p className="no-members">Nobody matches “{pickQuery.trim()}”.</p>}
                   {cards.length === 0 && <p className="no-members">No members available. Add members first.</p>}
                 </div>
               </div>
               
               <div className="form-actions">
                 <button type="submit" className="primary" disabled={groupsLoading}>
-                  {groupsLoading ? 'Saving...' : (selectedGroup ? 'Update Group' : 'Create Group')}
+                  {groupsLoading ? 'Saving...' : (selectedGroup ? 'Update Team' : 'Create Team')}
                 </button>
                 {selectedGroup && (
                   <button type="button" className="secondary" onClick={resetGroupForm}>Cancel</button>
@@ -962,7 +1002,7 @@ function AdminPage({ onBack }) {
           </div>
           
           <div className="admin-table-panel">
-            <div className="table-header"><h2>Subgroups ({groups.length})</h2></div>
+            <div className="table-header"><h2>Teams ({groups.length})</h2></div>
             <div className="table-container">
               <table>
                 <thead>
@@ -999,7 +1039,7 @@ function AdminPage({ onBack }) {
                     </tr>
                   ))}
                   {groups.length === 0 && (
-                    <tr><td colSpan="3" className="empty-row">No subgroups yet. Create one to organize members.</td></tr>
+                    <tr><td colSpan="3" className="empty-row">No teams yet. Create one to organize members.</td></tr>
                   )}
                 </tbody>
               </table>

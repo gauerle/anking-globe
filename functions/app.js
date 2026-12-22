@@ -387,7 +387,7 @@ function createApp({
             Hi ${escapeHtml(userName || 'there')},<br><br>
             Your request to access the AnKing Globe admin panel has been approved.
           </p>
-          <a href="${SITE_URL}" style="display: inline-block; background: #9333ea; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">Open AnKing Globe →</a>
+          <a href="${SITE_URL}#admin" style="display: inline-block; background: #9333ea; color: white; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">Open AnKing Globe →</a>
           <p style="color: rgba(255,255,255,0.7); font-size: 14px; margin-top: 24px;">You can now add and manage member pins on the globe.</p>
         </div>
       </div>`,

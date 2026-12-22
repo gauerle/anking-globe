@@ -588,7 +588,28 @@
 /* Tables */
 
 .table-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
   margin-bottom: 12px;
+}
+
+.list-search {
+  width: 100%;
+  max-width: 260px;
+  padding: 8px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--white);
+  color: var(--navy);
+  font: inherit;
+  font-size: 14px;
+}
+
+.form-group .list-search {
+  max-width: none;
 }
 
 .table-container {
