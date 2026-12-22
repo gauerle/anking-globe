@@ -221,6 +221,11 @@ header.intro {
   color: var(--slate);
 }
 
+.block-actions {
+  display: flex;
+  gap: 14px;
+}
+
 .text-button {
   font-size: 14px;
   color: var(--slate);
@@ -568,6 +573,10 @@ header.intro {
   pointer-events: none;
 }
 
+.brand-link {
+  border-radius: 4px;
+}
+
 .brand {
   display: block;
   height: 30px;
@@ -825,6 +834,10 @@ header.intro {
   color: var(--slate);
 }
 
+.member-card-body .copy-link {
+  margin-top: 6px;
+}
+
 .member-close {
   position: absolute;
   top: 8px;
@@ -943,6 +956,7 @@ header.intro {
   position: absolute;
   left: 20px;
   top: 20px;
+  max-width: calc(100% - 170px); /* leaves room for the link beside it */
   display: flex;
   align-items: center;
   gap: 12px;
@@ -953,6 +967,17 @@ header.intro {
 
 .embed-caption img {
   height: 28px;
+}
+
+.embed-open {
+  position: absolute;
+  z-index: 6;
+  right: 20px;
+  top: 20px;
+  font-size: 14px;
+  line-height: 28px;
+  color: var(--ink);
+  text-underline-offset: 3px;
 }
 
 /* Export image: a full-screen preview of the poster */
