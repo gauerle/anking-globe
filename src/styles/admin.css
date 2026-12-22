@@ -403,7 +403,7 @@
 
 .admin-content {
   display: grid;
-  grid-template-columns: 400px 1fr;
+  grid-template-columns: clamp(320px, 28vw, 400px) 1fr;
   gap: 24px;
   align-items: start;
   margin-top: 18px;
@@ -687,9 +687,11 @@
   min-width: 130px;
 }
 
+/* These two share what the other columns leave, and shorten their text to fit it */
 .uni-cell,
 .location-cell {
-  max-width: 185px;
+  width: 22%;
+  max-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -929,7 +931,7 @@
   display: none;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1200px) {
   .admin-page {
     padding: 0 16px 48px;
   }
@@ -971,9 +973,9 @@
   }
 }
 
-/* On phones each member is a card: photo, name and title, place, then the buttons */
+/* On phones and small tablets each member is a card: photo, name and title, place, then the buttons */
 
-@media (max-width: 640px) {
+@media (max-width: 760px) {
   .admin-table-panel.cards thead {
     display: none;
   }
@@ -988,13 +990,13 @@
     grid-template-columns: 44px minmax(0, 1fr) auto;
     column-gap: 14px;
     align-items: center;
-    margin: 0 -8px;
-    padding: 12px 8px;
+    padding: 12px 0;
     border-bottom: 1px solid var(--hairline);
   }
 
   .admin-table-panel.cards td {
     display: block;
+    width: auto;
     min-width: 0;
     max-width: none;
     padding: 0;
