@@ -104,10 +104,18 @@ function createApp({
     })
   );
 
-  // Only the photo upload needs a large body
-  const smallBody = express.json({ limit: '100kb' });
-  const photoBody = express.json({ limit: '8mb' });
-  app.use((req, res, next) => (req.path === '/images/upload' ? photoBody : smallBody)(req, res, next));
+  // Only the photo upload needs a large body, and its route reads it after checking who sent it.
+  // Cloud Functions may have read the body already (rawBody), so its size is checked here as well.
+  const SMALL_BODY = 100 * 1024;
+  const PHOTO_BODY = 8 * 1024 * 1024;
+  const smallBody = express.json({ limit: SMALL_BODY });
+  const photoBody = express.json({ limit: PHOTO_BODY });
+  app.use((req, res, next) => {
+    const isUpload = /^\/images\/upload\/?$/i.test(req.path);
+    const size = Math.max(Number(req.headers['content-length']) || 0, req.rawBody?.length || 0);
+    if (size > (isUpload ? PHOTO_BODY : SMALL_BODY)) return res.status(413).json({ error: 'Request too large' });
+    return isUpload ? next() : smallBody(req, res, next);
+  });
 
   // ============ RATE LIMITS ============
   // Counted per signed-in user, so a shared address is not penalised and a forged
@@ -126,22 +134,19 @@ function createApp({
   const writeLimit = limit(10 * 60 * 1000, 120);
   const uploadLimit = limit(10 * 60 * 1000, 30);
   const geocodeLimit = limit(60 * 1000, 30);
-  const emailActionLimit = limit(10 * 60 * 1000, 20, req => String(req.body?.email || '').toLowerCase().slice(0, 254));
+  // Counted per link, so requests with another token cannot use up the real link's tries
+  const emailActionLimit = limit(10 * 60 * 1000, 20, req => hashToken(`${req.body?.email}|${req.body?.token}`.toLowerCase().slice(0, 400)));
 
   // ============ HELPERS ============
 
   // config/settings holds adminEmails and, optionally, adminUids. When adminUids is set, an admin
   // must match both, so an email address that later passes to another Google account is not enough.
+  // A failed read is an error, never an empty list, so an admin is not mistaken for a stranger.
   async function getSettings() {
-    try {
-      const doc = await db.collection('config').doc('settings').get();
-      const data = doc.exists ? doc.data() : {};
-      const strings = list => (Array.isArray(list) ? list.filter(e => typeof e === 'string') : []);
-      return { emails: strings(data.adminEmails).map(e => e.toLowerCase()), uids: strings(data.adminUids) };
-    } catch (error) {
-      log.error('Admin list error:', error.message);
-      return { emails: [], uids: [] };
-    }
+    const doc = await db.collection('config').doc('settings').get();
+    const data = doc.exists ? doc.data() : {};
+    const strings = list => (Array.isArray(list) ? list.filter(e => typeof e === 'string') : []);
+    return { emails: strings(data.adminEmails).map(e => e.toLowerCase()), uids: strings(data.adminUids) };
   }
 
   const getAdmins = async () => (await getSettings()).emails;
@@ -204,11 +209,15 @@ function createApp({
   };
 
   // Admins, and users an admin approved
+  async function isApproved(user) {
+    if (await isAdmin(user)) return true;
+    const userDoc = await db.collection('users').doc(user.email).get();
+    return userDoc.exists && userDoc.data().status === 'approved' && ownsRecord(userDoc, user);
+  }
+
   const requireApproved = async (req, res, next) => {
     try {
-      if (await isAdmin(req.user)) return next();
-      const userDoc = await db.collection('users').doc(req.user.email).get();
-      if (userDoc.exists && userDoc.data().status === 'approved' && (await ownsRecord(userDoc, req.user))) return next();
+      if (await isApproved(req.user)) return next();
       return res.status(403).json({ error: 'Forbidden' });
     } catch (error) {
       next(error);
@@ -285,17 +294,36 @@ function createApp({
   };
 
   // A card that names a draft photo publishes it: the file moves to cards/ and becomes readable.
-  // Only the editor who uploaded a draft can use it.
+  // Only the editor who uploaded a draft can use it. Its record stays until the card is saved
+  // (forgetDraft), so a save that fails halfway can be tried again.
   async function publishDraft(image, user) {
     if (!DRAFT_REF.test(image)) return image;
     const name = image.slice('draft:'.length);
     const uploadRef = db.collection('uploads').doc(name);
     const upload = await uploadRef.get();
     if (!upload.exists || upload.data().uid !== user.uid) throw new HttpError(400, 'Photo not found, upload it again');
-    await getBucket().file(`drafts/${name}`).move(`cards/${name}`);
-    await getBucket().file(`cards/${name}`).makePublic();
-    await uploadRef.delete();
+    try {
+      await getBucket().file(`drafts/${name}`).move(`cards/${name}`);
+    } catch (error) {
+      // An earlier try already moved it
+      if (error.code !== 404) throw error;
+    }
+    try {
+      await getBucket().file(`cards/${name}`).makePublic();
+    } catch (error) {
+      if (error.code === 404) throw new HttpError(400, 'Photo not found, upload it again');
+      throw error;
+    }
     return photosUrl() + name;
+  }
+
+  async function forgetDraft(image) {
+    if (!DRAFT_REF.test(image)) return;
+    try {
+      await db.collection('uploads').doc(image.slice('draft:'.length)).delete();
+    } catch (error) {
+      log.error('Draft record error:', error.message);
+    }
   }
 
   // Drafts nobody saved are removed after a day, a few at a time as new photos arrive
@@ -304,6 +332,7 @@ function createApp({
       const stale = await db.collection('uploads').where('at', '<', new Date(Date.now() - DAY)).limit(10).get();
       for (const doc of stale.docs) {
         await getBucket().file(`drafts/${doc.id}`).delete({ ignoreNotFound: true });
+        await deletePhotoIfUnused(doc.id);
         await doc.ref.delete();
       }
     } catch (error) {
@@ -311,12 +340,12 @@ function createApp({
     }
   }
 
-  // The public card and group lists, kept briefly in memory. A signed-in editor always reads fresh data.
+  // The public card and group lists, kept briefly in memory. An approved editor always reads fresh data.
   const lists = new Map();
   const forget = (...names) => names.forEach(name => lists.delete(name));
   async function readList(req, name, load) {
     let fresh = false;
-    if (req.headers.authorization) fresh = await identify(req).then(() => true, () => false);
+    if (req.headers.authorization) fresh = await identify(req).then(isApproved).catch(() => false);
     const cached = lists.get(name);
     if (!fresh && cached && Date.now() - cached.at < LIST_TTL) return cached.body;
     const body = await load();
@@ -337,7 +366,10 @@ function createApp({
   }
 
   async function sendAccessRequestEmail(actionToken, userEmail, userName) {
-    const admins = await getAdmins();
+    const admins = await getAdmins().catch(error => {
+      log.error('Admin list error:', error.message);
+      return [];
+    });
     if (admins.length === 0) {
       log.log('No admin emails configured');
       return false;
@@ -474,6 +506,7 @@ function createApp({
         approvedBy: req.user.email,
         approvedByUid: req.user.uid,
         actionTokenHash: FieldValue.delete(),
+        usedTokenHash: userDoc.data().actionTokenHash ?? userDoc.data().usedTokenHash ?? '',
       });
       await audit(req.user, 'user.approve', email);
       await sendWelcomeEmail(email, userDoc.data().username || email);
@@ -560,9 +593,14 @@ function createApp({
           if (!userDoc.exists) return { type: 'error' };
           const userData = userDoc.data();
 
-          const expected = Buffer.from(typeof userData.actionTokenHash === 'string' ? userData.actionTokenHash : '', 'hex');
           const given = Buffer.from(hashToken(token), 'hex');
-          if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) return { type: 'error' };
+          const matches = hash => {
+            const expected = Buffer.from(typeof hash === 'string' ? hash : '', 'hex');
+            return expected.length === given.length && crypto.timingSafeEqual(expected, given);
+          };
+          // A link whose request was already approved changes nothing, but says so
+          if (matches(userData.usedTokenHash)) return { type: 'info' };
+          if (!matches(userData.actionTokenHash)) return { type: 'error' };
 
           // Emailed links stop working after a week; admins can still decide on the admin page
           const requestedAt = userData.requestedAt?.toMillis?.();
@@ -576,14 +614,15 @@ function createApp({
               approvedAt: FieldValue.serverTimestamp(),
               approvedBy: 'email-action',
               actionTokenHash: FieldValue.delete(),
+              usedTokenHash: userData.actionTokenHash,
             });
           } else {
             tx.delete(userRef);
           }
-          return { type: 'success', username: userData.username };
+          return { type: action === 'approve' ? 'approved' : 'denied', username: userData.username };
         });
 
-        if (outcome.type === 'success') {
+        if (['approved', 'denied'].includes(outcome.type)) {
           await audit('email-action', action === 'approve' ? 'user.approve' : 'user.deny', userEmail);
           if (action === 'approve') await sendWelcomeEmail(userEmail, outcome.username || userEmail);
         }
@@ -611,7 +650,7 @@ function createApp({
     if (wait) await new Promise(resolve => setTimeout(resolve, wait));
 
     const response = await fetchImpl(
-      `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=5&addressdetails=1`,
+      `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=5&addressdetails=1&accept-language=en`,
       { headers: { 'User-Agent': `AnKingGlobe/1.0 (+${SITE_URL})`, Referer: SITE_URL }, signal: AbortSignal.timeout(8000) }
     );
     if (!response.ok) return null;
@@ -663,6 +702,7 @@ function createApp({
       const docRef = await db.collection('cards').add({ ...card, createdAt: FieldValue.serverTimestamp() });
       forget('cards');
       await audit(req.user, 'card.create', docRef.id);
+      await forgetDraft(req.body.image);
       res.json({ id: docRef.id, ...card });
     } catch (error) {
       next(error);
@@ -683,6 +723,7 @@ function createApp({
       await cardRef.update({ ...card, updatedAt: FieldValue.serverTimestamp() });
       forget('cards');
       await audit(req.user, 'card.update', id);
+      await forgetDraft(req.body.image);
       if (existing.data().image !== card.image) await deletePhotoIfUnused(existing.data().image);
       res.json({ id, ...card });
     } catch (error) {
@@ -768,7 +809,7 @@ function createApp({
 
   // A new photo is stored privately under drafts/ with a random name. It becomes public only
   // when a saved card uses it, so a photo picked by mistake is never published.
-  app.post('/images/upload', authenticate, requireApproved, uploadLimit, async (req, res, next) => {
+  app.post('/images/upload', authenticate, requireApproved, uploadLimit, photoBody, async (req, res, next) => {
     try {
       const { data } = req.body || {};
       if (typeof data !== 'string' || !data) return res.status(400).json({ error: 'Image data required' });

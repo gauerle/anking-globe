@@ -192,6 +192,23 @@ describe('access requests and emailed links', () => {
     assert.doesNotMatch(await res.text(), /<script/i);
   });
 
+  test('a link opened after an admin approved on the admin page says it was handled', async () => {
+    await call('POST', '/auth/request', { token: strangerToken });
+    const params = Object.fromEntries(linkFrom(mailer.sent[0].html).searchParams);
+    await call('POST', '/users/stranger@example.com/approve', { token: adminToken });
+    const res = await call('POST', '/auth/email-action', { form: { ...params, action: 'deny' } });
+    assert.match(res.headers.get('location'), /#notification=info$/);
+    assert.equal(db.read('users/stranger@example.com').status, 'approved');
+  });
+
+  test('tries with other tokens do not use up a link', async () => {
+    await call('POST', '/auth/request', { token: strangerToken });
+    const params = Object.fromEntries(linkFrom(mailer.sent[0].html).searchParams);
+    for (let i = 0; i < 25; i++) await call('POST', '/auth/email-action', { form: { ...params, token: 'b'.repeat(64) } });
+    const res = await call('POST', '/auth/email-action', { form: params });
+    assert.match(res.headers.get('location'), /#notification=approved$/);
+  });
+
   test('the link page escapes what it shows', async () => {
     const res = await call('GET', `/auth/email-action?action=approve&email=${encodeURIComponent('"><svg onload=alert(1)>@x.com')}&token=${'a'.repeat(64)}`);
     assert.doesNotMatch(await res.text(), /<svg/);
@@ -203,13 +220,13 @@ describe('access requests and emailed links', () => {
 
     const first = await call('POST', '/auth/email-action', { form: params });
     assert.equal(first.status, 303);
-    assert.match(first.headers.get('location'), /#notification=success$/);
+    assert.match(first.headers.get('location'), /#notification=approved$/);
     assert.equal(db.read('users/stranger@example.com').status, 'approved');
     assert.equal(db.read('users/stranger@example.com').actionTokenHash, undefined);
     assert.equal(mailer.sent.filter(m => m.to === 'stranger@example.com').length, 1);
 
     const second = await call('POST', '/auth/email-action', { form: params });
-    assert.match(second.headers.get('location'), /#notification=error$/);
+    assert.match(second.headers.get('location'), /#notification=info$/);
     assert.equal(mailer.sent.filter(m => m.to === 'stranger@example.com').length, 1);
   });
 
@@ -513,5 +530,65 @@ describe('headers and CORS', () => {
     const res = await call('GET', '/admin');
     assert.equal(res.status, 404);
     assert.deepEqual(await res.json(), { error: 'Not found' });
+  });
+});
+
+describe('limits and failures', () => {
+  test('a photo from someone not signed in is refused before its body is read', async () => {
+    const res = await call('POST', '/images/upload', { body: '{"data": not json' });
+    assert.equal(res.status, 401);
+  });
+
+  test('a body the platform already read still has to fit', async () => {
+    const outer = require('express')();
+    outer.use(require('express').json({ limit: '50mb', verify: (req, _res, buffer) => (req.rawBody = buffer) }));
+    outer.use(createApp({ auth, db, bucket, FieldValue, mailer, log: quietLog }));
+    const wrapped = await new Promise(resolve => {
+      const s = outer.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const post = (path, body) =>
+      fetch(`http://127.0.0.1:${wrapped.address().port}${path}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${editorToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    try {
+      assert.equal((await post('/cards', card({ pad: 'x'.repeat(200 * 1024) }))).status, 413);
+      assert.equal((await post('/cards', card())).status, 200);
+      const photo = Buffer.concat([PNG, Buffer.alloc(300 * 1024)]).toString('base64');
+      assert.equal((await post('/images/upload', { data: photo })).status, 200);
+    } finally {
+      await new Promise(resolve => wrapped.close(resolve));
+    }
+  });
+
+  test('only approved editors skip the short-lived public lists', async () => {
+    await call('GET', '/cards');
+    db.put('cards/abc', card());
+    const count = async token => (await (await call('GET', '/cards', { token })).json()).length;
+    assert.equal(await count(strangerToken), 0);
+    assert.equal(await count(pendingToken), 0);
+    assert.equal(await count(editorToken), 1);
+  });
+
+  test('a save that failed after its photo was published can be tried again', async () => {
+    const { image } = await (await call('POST', '/images/upload', { token: editorToken, body: { data: PNG.toString('base64') } })).json();
+    const collection = db.collection;
+    db.collection = name => (name === 'cards' ? { ...collection(name), add: async () => { throw new Error('down'); } } : collection(name));
+    assert.equal((await call('POST', '/cards', { token: editorToken, body: card({ image }) })).status, 500);
+    db.collection = collection;
+    assert.equal((await call('POST', '/cards', { token: editorToken, body: card({ image }) })).status, 200);
+    assert.equal(db.read(`uploads/${image.slice(6)}`), undefined);
+  });
+
+  test('when the admin list cannot be read, nobody is treated as an admin or a stranger', async () => {
+    const collection = db.collection;
+    db.collection = name => (name === 'config' ? { doc: () => ({ get: async () => { throw new Error('down'); } }) } : collection(name));
+    assert.deepEqual(await (await call('POST', '/auth/check', { token: adminToken })).json(), { status: 'error' });
+    assert.equal((await call('POST', '/auth/request', { token: adminToken })).status, 500);
+    assert.equal((await call('GET', '/users/pending', { token: adminToken })).status, 500);
+    assert.equal((await call('DELETE', '/users/editor@example.com', { token: adminToken })).status, 500);
+    assert.equal(db.read('users/admin@example.com'), undefined);
+    assert.ok(db.read('users/editor@example.com'));
   });
 });

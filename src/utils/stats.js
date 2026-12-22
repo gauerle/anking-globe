@@ -1,10 +1,8 @@
-// Geocoded locations arrive in local spelling
-const COUNTRY_ALIASES = { Brasil: 'Brazil', 'United States of America': 'United States' };
+import { countryName } from './countries.js';
 
 export function countryOf(member) {
   const last = member.location?.split(',').pop()?.trim();
-  if (!last) return null;
-  return COUNTRY_ALIASES[last] || last;
+  return last ? countryName(last) : null;
 }
 
 // "Phoenix, Arizona, United States" -> "Arizona"
@@ -15,10 +13,11 @@ export function stateOf(member) {
 
 export const STAGES = ['Students', 'Residents', 'Graduates', 'Other'];
 
-// Titles are free text ("MS-2", "Internal Medicine PGY-1", "MD '26")
-export function stageOf(title = '') {
+// Titles are free text ("MS-2", "OMS-III", "Internal Medicine PGY-1", "MD '26", "M.D.")
+export function stageOf(raw = '') {
+  const title = raw.replace(/\./g, '');
   if (/\bpg-?y|\b(resident|residency|intern|fellow)\b/i.test(title)) return 'Residents';
-  if (/\bo?ms-?\s?\d|\bstudent\b|'\d\d\b/i.test(title)) return 'Students';
+  if (/\bo?ms-?\s?\d|\bo?ms-?\s?(i{1,3}|iv)\b|\bm-?[1-4]\b|\b(student|candidate)\b|'\d\d\b/i.test(title)) return 'Students';
   if (/\b(md|do|mbbs|graduate|physician)\b/i.test(title)) return 'Graduates';
   return 'Other';
 }

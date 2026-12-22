@@ -73,6 +73,13 @@ function AdminPage({ onBack }) {
   const [embedCopied, setEmbedCopied] = useState(false);
   const [embedHeight, setEmbedHeight] = useState(500);
   const [notification, setNotification] = useState(null);
+  const [signInError, setSignInError] = useState('');
+  const [loadFailed, setLoadFailed] = useState({ cards: false, groups: false });
+
+  const showError = message => {
+    setNotification({ type: 'error', message });
+    setTimeout(() => setNotification(current => (current?.message === message ? null : current)), 5000);
+  };
   
   // Groups state
   const [groups, setGroups] = useState([]);
@@ -148,6 +155,7 @@ function AdminPage({ onBack }) {
       let data = await postAuth('/auth/check');
       if (requestIfNew && data.status === 'none') data = await postAuth('/auth/request');
       if (data.error) {
+        setSignInError(data.error === 'Too many requests' ? 'Too many requests. Try again in an hour.' : 'Your request could not be sent. Try again.');
         setAuthStatus('none');
         return;
       }
@@ -166,11 +174,20 @@ function AdminPage({ onBack }) {
 
   const handleSignIn = async () => {
     signingInRef.current = true;
+    setSignInError('');
     try {
       await signInWithGoogle();
       await checkAuthStatus(true);
     } catch (err) {
       console.error('Sign in error:', err);
+      // Closing the Google window is a choice, not a failure
+      if (!['auth/popup-closed-by-user', 'auth/cancelled-popup-request'].includes(err.code)) {
+        setSignInError(
+          err.code === 'auth/popup-blocked'
+            ? 'Your browser blocked the Google window. Allow pop-ups for this site, then try again.'
+            : 'Sign-in did not work. Try again.'
+        );
+      }
     } finally {
       signingInRef.current = false;
     }
@@ -192,8 +209,11 @@ function AdminPage({ onBack }) {
       // Signed in, the API skips its short-lived public copy, so an edit shows at once
       const res = await okFetch(`${API_BASE}/cards`, { headers: await getAuthHeader() });
       setCards(cleanCards(await res.json()));
+      setLoadFailed(prev => ({ ...prev, cards: false }));
     } catch (err) {
       console.error('Load cards error:', err);
+      setLoadFailed(prev => ({ ...prev, cards: true }));
+      showError('Members did not load.');
     }
   };
 
@@ -211,8 +231,11 @@ function AdminPage({ onBack }) {
     try {
       const res = await okFetch(`${API_BASE}/groups`, { headers: await getAuthHeader() });
       setGroups(cleanGroups(await res.json()));
+      setLoadFailed(prev => ({ ...prev, groups: false }));
     } catch (err) {
       console.error('Load groups error:', err);
+      setLoadFailed(prev => ({ ...prev, groups: true }));
+      showError('Subgroups did not load.');
     }
   };
 
@@ -227,6 +250,7 @@ function AdminPage({ onBack }) {
       setApprovedUsers(cleanUsers(await approvedRes.json()));
     } catch (err) {
       console.error('Load users error:', err);
+      showError('Users did not load.');
     }
   };
 
@@ -246,6 +270,7 @@ function AdminPage({ onBack }) {
       loadPendingUsers();
     } catch (err) {
       console.error('Approve error:', err);
+      showError(`${email} was not approved. Try again.`);
     }
   };
 
@@ -260,6 +285,7 @@ function AdminPage({ onBack }) {
       loadPendingUsers();
     } catch (err) {
       console.error('Deny error:', err);
+      showError(`${email} was not denied. Try again.`);
     }
   };
 
@@ -273,6 +299,7 @@ function AdminPage({ onBack }) {
       loadPendingUsers();
     } catch (err) {
       console.error('Revoke error:', err);
+      showError(`${email} still has access. Try again.`);
     }
   };
 
@@ -632,6 +659,7 @@ function AdminPage({ onBack }) {
           <svg width="18" height="18" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
           Sign in with Google
         </button>
+        {signInError && <p className="auth-error" role="alert">{signInError}</p>}
         <p className="auth-note">Admins will be notified to approve your request.</p>
       </div>
     </div></div>
@@ -871,7 +899,7 @@ function AdminPage({ onBack }) {
                   <td className="name-cell">{c.name}</td><td>{c.title || '-'}</td><td className="uni-cell">{c.university || '-'}</td><td className="location-cell">{c.location}</td>
                   <td className="coord-cell">{c.lat?.toFixed(2)}</td><td className="coord-cell">{c.lng?.toFixed(2)}</td>
                   <td className="actions-cell"><button className="edit-btn" onClick={e => { e.stopPropagation(); selectCardForEdit(c); }}>Edit</button><button className="delete-btn" onClick={e => { e.stopPropagation(); deleteCard(c.id); }}>Delete</button></td>
-                </tr>)}{cards.length === 0 && <tr><td colSpan="8" className="empty-row">No members yet.</td></tr>}</tbody>
+                </tr>)}{cards.length === 0 && <tr><td colSpan="8" className="empty-row">{loadFailed.cards ? <>Members did not load. <button type="button" onClick={loadCards}>Try again</button></> : 'No members yet.'}</td></tr>}</tbody>
               </table>
             </div>
           </div>
@@ -962,7 +990,7 @@ function AdminPage({ onBack }) {
                     </tr>
                   ))}
                   {groups.length === 0 && (
-                    <tr><td colSpan="3" className="empty-row">No subgroups yet. Create one to organize members.</td></tr>
+                    <tr><td colSpan="3" className="empty-row">{loadFailed.groups ? <>Subgroups did not load. <button type="button" onClick={loadGroups}>Try again</button></> : 'No subgroups yet. Create one to organize members.'}</td></tr>
                   )}
                 </tbody>
               </table>

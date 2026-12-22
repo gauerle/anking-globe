@@ -49,7 +49,8 @@ const BASE = import.meta.env.BASE_URL;
 
 // The sentence shown for each kind of notice. Text from the URL itself is never shown.
 const NOTICES = {
-  success: 'Request handled.',
+  approved: 'Access approved.',
+  denied: 'Access denied.',
   info: 'This request was already handled.',
   error: 'That link did not work.',
 };
@@ -71,7 +72,7 @@ function showGlobe() {
 function App() {
   const [page, setPage] = useState('globe');
   const { cards, loading, error, refetch } = useCards();
-  const { groups, refetch: refetchGroups } = useGroups();
+  const { groups, loading: groupsLoading, error: groupsError, refetch: refetchGroups } = useGroups();
 
   const [teamId, setTeamId] = useState(IS_EMBED ? EMBED_GROUP : 'all');
   const [country, setCountry] = useState(null);
@@ -116,11 +117,23 @@ function App() {
 
   const team = teams.find(group => group.id === teamId);
 
+  // An embed made for one team never falls back to everyone
+  const teamMissing = IS_EMBED && EMBED_GROUP !== 'all' && !team;
+  const embedNote =
+    error || (teamMissing && groupsError)
+      ? 'The team did not load'
+      : loading || (teamMissing && groupsLoading)
+        ? 'Loading the team'
+        : teamMissing
+          ? 'This team is no longer listed'
+          : null;
+
   const members = useMemo(() => {
+    if (teamMissing) return [];
     if (!team) return cards;
     const ids = new Set(team.memberIds || []);
     return cards.filter(card => ids.has(card.id));
-  }, [cards, team]);
+  }, [cards, team, teamMissing]);
 
   const countryCount = useMemo(() => new Set(members.map(countryOf).filter(Boolean)).size, [members]);
   const selected = members.find(member => member.id === selectedId) || null;
@@ -361,7 +374,7 @@ function App() {
         {IS_EMBED && (
           <p className="embed-caption">
             <img src={`${BASE}anking-icon.svg`} alt="AnKing" />
-            {team ? teamLabel(team.name) : 'AnKing team'} · {members.length}
+            {embedNote || `${team ? teamLabel(team.name) : 'AnKing team'} · ${members.length}`}
           </p>
         )}
 
