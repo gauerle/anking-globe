@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore, lazy, Suspense } from 'react';
 import Panel from './components/Panel';
 import MemberCard from './components/MemberCard';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -73,9 +73,17 @@ function readNotice() {
 const ADMIN_HASH = '#admin';
 const pageInAddress = () => (!IS_EMBED && window.location.hash === ADMIN_HASH ? 'admin' : 'globe');
 
+// On narrow screens (and zoomed-in ones) the globe is too short to hold the member card,
+// so the card docks at the bottom of the screen, over the panel
+const NARROW = window.matchMedia('(max-width: 860px)');
+const watchNarrow = onChange => {
+  NARROW.addEventListener('change', onChange);
+  return () => NARROW.removeEventListener('change', onChange);
+};
+
 // On phones the panel covers the globe once scrolled, so bring the globe back into view
 function showGlobe() {
-  if (window.matchMedia('(max-width: 860px)').matches) {
+  if (NARROW.matches) {
     window.scrollTo(0, 0);
   }
 }
@@ -149,6 +157,7 @@ function App() {
 
   const countryCount = useMemo(() => new Set(members.map(countryOf).filter(Boolean)).size, [members]);
   const selected = members.find(member => member.id === selectedId) || null;
+  const docked = useSyncExternalStore(watchNarrow, () => NARROW.matches) && !IS_EMBED;
   // A link can name a country nobody is in any more
   const country = members.some(member => countryOf(member) === pickedCountry) ? pickedCountry : null;
   const teamUrl = viewUrl({ team: team ? team.id : 'all' });
@@ -370,7 +379,7 @@ function App() {
     );
   }
 
-  const memberCard = selected && (
+  const card = selected && (
     <MemberCard
       key={selected.id}
       member={selected}
@@ -500,7 +509,7 @@ function App() {
           onError={() => setGlobeFailed(true)}
           fallback={
             <div className="globe-failed">
-              {memberCard || <p role="alert">The 3D globe could not start in this browser.</p>}
+              {(!docked && card) || <p role="alert">The 3D globe could not start in this browser.</p>}
             </div>
           }
         >
@@ -516,7 +525,7 @@ function App() {
               theme={theme}
               embed={IS_EMBED}
             >
-              {memberCard}
+              {!docked && card}
             </Globe>
           </Suspense>
         </ErrorBoundary>
@@ -543,6 +552,12 @@ function App() {
           </p>
         )}
       </main>
+
+      {docked && (
+        <div className="member-dock">
+          {card}
+        </div>
+      )}
 
       {notice && (
         <div className="toast" role="status">
