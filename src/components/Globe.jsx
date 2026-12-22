@@ -5,6 +5,7 @@ import { Avatar } from './MemberCard';
 import { loadCountries, paintMap } from '../utils/map';
 import { countryOf } from '../utils/stats';
 import { nudgeApart } from '../utils/nudge';
+import { matchesSearch } from '../utils/search';
 
 const RADIUS = 100;
 const FIT_DISTANCE = 328; // globe fills about 88% of the stage height
@@ -52,7 +53,7 @@ function spread(member, placed) {
   return v;
 }
 
-function Globe({ members, selectedId, onSelect, autoRotate, focus, country, theme = 'light', embed = false, children }) {
+function Globe({ members, selectedId, onSelect, autoRotate, focus, country, query = '', theme = 'light', embed = false, children }) {
   const hostRef = useRef(null);
   const cardRef = useRef(null);
   const markersRef = useRef(null);
@@ -511,7 +512,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
               if (el) markerEls.current.set(member.id, el);
               else markerEls.current.delete(member.id);
             }}
-            className={`marker ${country && countryOf(member) !== country ? 'away' : ''}`}
+            className={`marker ${(country && countryOf(member) !== country) || !matchesSearch(member, query) ? 'away' : ''}`}
             data-id={member.id}
             style={{ display: 'none', '--i': index }}
             aria-label={member.name}

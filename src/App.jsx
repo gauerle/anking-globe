@@ -6,6 +6,7 @@ import { useCards } from './hooks/useCards';
 import { useGroups } from './hooks/useGroups';
 import { countryOf, centroid, teamLabel } from './utils/stats';
 import { loadOrReload } from './utils/loadOnce';
+import { matchesSearch } from './utils/search';
 
 const reloadOnMissing = (name, load) => () =>
   loadOrReload(name, load, { storage: () => sessionStorage, reload: () => window.location.reload() });
@@ -62,6 +63,10 @@ function readNotice() {
   return NOTICES[type] ? { type, message: NOTICES[type] } : null;
 }
 
+// The admin page has its own address, so Back returns from it and it can be bookmarked
+const ADMIN_HASH = '#admin';
+const pageInAddress = () => (!IS_EMBED && window.location.hash === ADMIN_HASH ? 'admin' : 'globe');
+
 // On phones the panel covers the globe once scrolled, so bring the globe back into view
 function showGlobe() {
   if (window.matchMedia('(max-width: 860px)').matches) {
@@ -70,7 +75,7 @@ function showGlobe() {
 }
 
 function App() {
-  const [page, setPage] = useState('globe');
+  const [page, setPage] = useState(pageInAddress);
   const { cards, loading, error, refetch } = useCards();
   const { groups, loading: groupsLoading, error: groupsError, refetch: refetchGroups } = useGroups();
 
@@ -146,6 +151,14 @@ function App() {
     setFocus({ lat: Math.max(-30, Math.min(40, lat)), lng });
   }, [team?.id, members.length > 0]);
 
+  // Where the roster was when a phone jumped up to the globe, to return to when the card closes
+  const rosterScroll = useRef(null);
+  useEffect(() => {
+    if (selectedId || rosterScroll.current === null) return;
+    if (window.scrollY === 0) window.scrollTo(0, rosterScroll.current);
+    rosterScroll.current = null;
+  }, [selectedId]);
+
   const selectMember = useCallback(
     id => {
       const member = members.find(m => m.id === id);
@@ -155,6 +168,7 @@ function App() {
       }
       setSelectedId(id);
       setFocus({ lat: member.lat, lng: member.lng, zoom: true });
+      if (window.scrollY > 0) rosterScroll.current = window.scrollY;
       showGlobe();
     },
     [members, selectedId]
@@ -163,6 +177,7 @@ function App() {
   const selectCountry = useCallback(
     name => {
       setCountry(name);
+      rosterScroll.current = null;
       setSelectedId(null);
       if (!name) return;
       setFocus(centroid(members.filter(member => countryOf(member) === name)));
@@ -174,6 +189,7 @@ function App() {
   const selectTeam = useCallback(id => {
     setTeamId(id);
     setCountry(null);
+    rosterScroll.current = null;
     setSelectedId(null);
   }, []);
 
@@ -216,6 +232,42 @@ function App() {
     };
   }, []);
 
+  // Back and Forward move between the globe and the admin page. The admin page is asked first,
+  // since it may hold unsaved changes.
+  const mayLeaveAdmin = useRef(null);
+  useEffect(() => {
+    const onMove = () => {
+      const next = pageInAddress();
+      if (next === page) return;
+      if (page === 'admin' && mayLeaveAdmin.current && !mayLeaveAdmin.current()) {
+        window.history.pushState(null, '', ADMIN_HASH);
+        return;
+      }
+      setPage(next);
+      if (next === 'globe') {
+        refetch();
+        refetchGroups();
+      }
+    };
+    window.addEventListener('popstate', onMove);
+    return () => window.removeEventListener('popstate', onMove);
+  }, [page, refetch, refetchGroups]);
+
+  const openPage = next => {
+    const { pathname, search } = window.location;
+    window.history.pushState(null, '', pathname + search + (next === 'admin' ? ADMIN_HASH : ''));
+    setPage(next);
+  };
+
+  // What the country and the search leave, for the caption under the globe
+  const searching = query.trim();
+  const filtered = Boolean(country || searching);
+  const matching = members.filter(m => (!country || countryOf(m) === country) && matchesSearch(m, query)).length;
+  const clearFilters = () => {
+    setCountry(null);
+    setQuery('');
+  };
+
   if (page === 'admin' && FRAMED) {
     return (
       <div className="admin-page">
@@ -235,7 +287,13 @@ function App() {
         fallback={
           <div className="load-failed">
             <p role="alert">The admin page could not be shown.</p>
-            <button className="pill-button solid" onClick={() => window.location.reload()}>
+            <button
+              className="pill-button solid"
+              onClick={() => {
+                openPage('globe');
+                window.location.reload();
+              }}
+            >
               Back to the globe
             </button>
           </div>
@@ -243,8 +301,9 @@ function App() {
       >
         <Suspense fallback={null}>
           <AdminPage
+            mayLeave={mayLeaveAdmin}
             onBack={() => {
-              setPage('globe');
+              openPage('globe');
               setGlobeFailed(false);
               refetch();
               refetchGroups();
@@ -275,7 +334,9 @@ function App() {
           loading={loading}
           error={error}
           onRetry={refetch}
-          onManage={() => setPage('admin')}
+          groupsError={groupsError}
+          onRetryGroups={refetchGroups}
+          onManage={() => openPage('admin')}
           onClose={() => setPanelOpen(false)}
         />
       )}
@@ -328,6 +389,14 @@ function App() {
               <p>
                 {loading ? (
                   'Loading the team'
+                ) : filtered ? (
+                  <>
+                    {matching} of {members.length} members{country && ` in ${country}`}
+                    {searching && ` matching “${searching}”`}{' '}
+                    <button className="text-button" onClick={clearFilters}>
+                      Show everyone
+                    </button>
+                  </>
                 ) : (
                   <>
                     {team ? `${members.length} of ${cards.length} members` : `${members.length} maintainers and illustrators`}{' '}
@@ -364,6 +433,7 @@ function App() {
               autoRotate={autoRotate}
               focus={focus}
               country={country}
+              query={query}
               theme={theme}
               embed={IS_EMBED}
             >
@@ -378,7 +448,7 @@ function App() {
           </p>
         )}
 
-        {!IS_EMBED && !globeFailed && (
+        {!IS_EMBED && !globeFailed && members.length > 0 && (
           <p className="hint">
             {TOUCH ? 'Drag to turn. Tap a photo to see who it is.' : 'Drag to turn. Click a photo to see who it is.'}
           </p>
