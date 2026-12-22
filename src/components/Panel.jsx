@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { Avatar } from './MemberCard';
+import CopyLink from './CopyLink';
 import { countryOf, stageOf, tally, STAGES, teamLabel } from '../utils/stats';
+import { byName, matchesSearch } from '../utils/search';
+import { ANKING_URL, JOIN_URL } from '../utils/links';
 
 const TOP_COUNTRIES = 5;
 
@@ -18,6 +21,8 @@ function Panel({
   onTeam,
   country,
   onCountry,
+  teamUrl,
+  countryUrl,
   query,
   onQuery,
   selectedId,
@@ -26,6 +31,8 @@ function Panel({
   loading,
   error,
   onRetry,
+  groupsError,
+  onRetryGroups,
   onManage,
   onClose,
 }) {
@@ -36,17 +43,19 @@ function Panel({
   }, [members]);
 
   const roster = useMemo(() => {
-    const needle = query.trim().toLowerCase();
     return members
-      .filter(member => !country || countryOf(member) === country)
-      .filter(member =>
-        !needle ||
-        [member.name, member.title, member.university, member.location].some(field =>
-          field?.toLowerCase().includes(needle)
-        )
-      )
-      .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      .filter(member => (!country || countryOf(member) === country) && matchesSearch(member, query))
+      .sort(byName);
   }, [members, country, query]);
+
+  // An empty roster says which choices emptied it
+  const teamsFailed = Boolean(groupsError) && groups.length === 0;
+  const teamName = teamId !== 'all' && groups.find(group => group.id === teamId)?.name;
+  const nobody = [
+    query.trim() ? `Nobody matches “${query.trim()}”` : 'Nobody here yet',
+    country && ` in ${country}`,
+    teamName && ` on ${teamLabel(teamName)}`,
+  ].filter(Boolean).join('') + '.';
 
   const mostMembers = countries[0]?.[1] || 1;
 
@@ -95,15 +104,31 @@ function Panel({
                 <dd className="stat-value">{countries.length}</dd>
                 <dt className="stat-label">Countries</dt>
               </div>
-              <div className="stat">
-                <dd className="stat-value">{groups.length}</dd>
-                <dt className="stat-label">Teams</dt>
-              </div>
+              {!teamsFailed && (
+                <div className="stat">
+                  <dd className="stat-value">{groups.length}</dd>
+                  <dt className="stat-label">Teams</dt>
+                </div>
+              )}
             </dl>
+
+            {teamsFailed && (
+              <div className="notice" role="alert">
+                <p>The teams did not load.</p>
+                <button onClick={onRetryGroups}>Try again</button>
+              </div>
+            )}
 
             {groups.length > 0 && (
               <section className="block">
-                <h2 className="block-title">Team</h2>
+                <h2 className="block-title">
+                  Team
+                  {teamId !== 'all' && (
+                    <span className="block-note">
+                      <CopyLink url={teamUrl} label="Copy team link" />
+                    </span>
+                  )}
+                </h2>
                 <div className="chips">
                   <button className="chip" aria-pressed={teamId === 'all'} onClick={() => onTeam('all')}>
                     Everyone<span className="chip-count">{totalCount}</span>
@@ -127,9 +152,12 @@ function Panel({
               <h2 className="block-title">
                 Countries
                 {country && (
-                  <button className="text-button block-note" onClick={() => onCountry(null)}>
-                    Show all
-                  </button>
+                  <span className="block-note block-actions">
+                    <CopyLink url={countryUrl} label="Copy country link" />
+                    <button className="text-button" onClick={() => onCountry(null)}>
+                      Show all
+                    </button>
+                  </span>
                 )}
               </h2>
               <ul className="country-list">
@@ -190,9 +218,20 @@ function Panel({
                 value={query}
                 onChange={event => onQuery(event.target.value)}
               />
-              {roster.length === 0 ? (
-                <p className="empty">Nobody matches that search.</p>
-              ) : (
+              {/* Always present, so screen readers announce the result as it changes */}
+              <p className={roster.length === 0 ? 'empty' : 'sr-only'}>
+                <span role="status">
+                  {roster.length === 0
+                    ? nobody
+                    : query.trim() && `${roster.length} ${roster.length === 1 ? 'person matches' : 'people match'}`}
+                </span>{' '}
+                {roster.length === 0 && query.trim() && (country || teamName) && (
+                  <button className="text-button" onClick={() => onTeam('all')}>
+                    Search everyone
+                  </button>
+                )}
+              </p>
+              {roster.length > 0 && (
                 <ul className="roster-list">
                   {roster.map(member => (
                     <li key={member.id}>
@@ -219,6 +258,14 @@ function Panel({
       </div>
 
       <footer className="panel-footer">
+        <a className="text-button" href={ANKING_URL} target="_blank" rel="noopener noreferrer">
+          AnKing website
+        </a>
+        {JOIN_URL && (
+          <a className="text-button" href={JOIN_URL} target="_blank" rel="noopener noreferrer">
+            Join the team
+          </a>
+        )}
         <button className="text-button" onClick={onManage}>
           Manage members
         </button>
