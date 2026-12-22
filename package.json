@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "deploy": "echo 'The site, API and rules deploy from GitHub Actions on every push to main (.github/workflows/deploy.yml).' && exit 1",
-    "test": "node --test 'src/utils/*.test.js'",
+    "test": "node --test 'src/**/*.test.js'",
     "check-release": "node scripts/check-release.mjs"
   },
   "dependencies": {
@@ -21,6 +21,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "jsdom": "^31.3.0",
     "vite": "^8.4.4"
   }
 }
