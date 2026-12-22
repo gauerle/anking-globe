@@ -27,5 +27,5 @@ export function useGroups() {
     fetchGroups();
   }, [fetchGroups]);
 
-  return { groups, loading: loading && groups.length === 0, error, refetch: fetchGroups };
+  return { groups, loading, error, refetch: fetchGroups };
 }

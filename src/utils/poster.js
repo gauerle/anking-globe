@@ -172,13 +172,24 @@ function settle(anchors, scale, rise, base, gutter, stagger) {
   }
 
   const placed = () => chosen.map(s => (s === -1 ? null : slots[s]));
-  const cost = () => {
-    const now = placed();
-    let sum = 10 * hiddenLines(anchors, now, lift);
-    now.forEach((slot, a) => {
-      if (slot) sum += reach(anchors[a], slot);
-    });
-    return sum;
+
+  // How far card a's line runs under card b
+  const under = (a, b) => {
+    if (a === b || chosen[a] === -1 || chosen[b] === -1) return 0;
+    const slot = slots[chosen[b]];
+    const [ex, ey] = attach(anchors[a], slots[chosen[a]]);
+    return lengthInside(anchors[a][0], anchors[a][1], ex, ey, slot.x, slot.y - lift, slot.x + slot.width, slot.y + slot.height);
+  };
+
+  // The part of the layout's cost that card a, and card b if it trades with a, have a share in.
+  // A move changes nothing else, so comparing this before and after is enough.
+  const share = (a, b) => {
+    let hidden = 0;
+    for (let i = 0; i < anchors.length; i++) {
+      hidden += under(a, i) + under(i, a);
+      if (b !== -1 && i !== a) hidden += under(b, i) + under(i, b);
+    }
+    return 10 * hidden + reach(anchors[a], slots[chosen[a]]) + (b === -1 ? 0 : reach(anchors[b], slots[chosen[b]]));
   };
 
   // Gives card a the slot s. Whoever held s takes the slot a leaves.
@@ -197,15 +208,17 @@ function settle(anchors, scale, rise, base, gutter, stagger) {
   let seed = 7;
   const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
   const steps = 600 * anchors.length;
-  let now = cost();
-  let best = now;
+  let now = 0; // cost since the start: only differences matter
+  let best = 0;
   let kept = chosen.slice();
   for (let step = 0; step < steps; step++) {
     const a = Math.floor(random() * anchors.length);
     const s = Math.floor(random() * slots.length);
     if (chosen[a] === -1 || chosen[a] === s) continue;
+    const other = owner[s];
+    const before = share(a, other);
     const from = move(a, s);
-    const next = cost();
+    const next = now + share(a, other) - before;
     if (next < now || random() < Math.exp((now - next) / (40 * (1 - step / steps)))) {
       now = next;
       if (now < best) {
@@ -228,10 +241,10 @@ function settle(anchors, scale, rise, base, gutter, stagger) {
     for (let a = 0; a < anchors.length; a++) {
       for (let s = 0; s < slots.length; s++) {
         if (chosen[a] === -1 || chosen[a] === s) continue;
+        const other = owner[s];
+        const before = share(a, other);
         const from = move(a, s);
-        const next = cost();
-        if (next < best - 0.01) {
-          best = next;
+        if (share(a, other) < before - 0.01) {
           improved = true;
         } else {
           move(a, from);
