@@ -44,15 +44,20 @@ async function loadCutouts(members) {
   return cutouts;
 }
 
-function Poster({ members, teamName, teams = [], teamId, onTeam, focusTeam, theme, onClose }) {
+function Poster({ members, teamName, teams = [], teamId, onTeam, focusTeam, theme, edits, onClose }) {
   const canvasRef = useRef(null);
   const assets = useRef({ photos: new Map() });
-  const text = useRef(posterText(teamName));
+  const text = useRef({ ...posterText(teamName), ...edits.current });
   const [title, setTitle] = useState(text.current.title);
   const [subtitle, setSubtitle] = useState(text.current.subtitle);
   const [loaded, setLoaded] = useState(0);
   const [error, setError] = useState(null);
   const [look, setLook] = useState(lastLook || theme);
+  // Words typed here stay when another team is chosen
+  const editText = (field, set) => event => {
+    edits.current = { ...edits.current, [field]: event.target.value };
+    set(event.target.value);
+  };
 
   const withPhoto = members.filter(member => getImageUrl(member.image));
 
@@ -175,11 +180,11 @@ function Poster({ members, teamName, teams = [], teamId, onTeam, focusTeam, them
         )}
         <label className="poster-field">
           Title
-          <input value={title} onChange={event => setTitle(event.target.value)} autoFocus={!focusTeam} />
+          <input value={title} onChange={editText('title', setTitle)} autoFocus={!focusTeam} />
         </label>
         <label className="poster-field wide">
           Subtitle
-          <input value={subtitle} onChange={event => setSubtitle(event.target.value)} />
+          <input value={subtitle} onChange={editText('subtitle', setSubtitle)} />
         </label>
         <div className="poster-looks" role="group" aria-label="Style">
           {Object.entries(LOOKS).map(([option, label]) => (

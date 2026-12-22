@@ -1,6 +1,8 @@
 // Outlines as flat [lng, lat, ...] rings: Natural Earth 1:110m countries and
 // US Census 1:10m states (both public domain)
 
+import { countryName } from './countries.js';
+
 const files = {};
 
 function loadOutlines(file) {
@@ -49,7 +51,7 @@ export function paintMap(ctx, list, { project, land, highlight, highlighted, bor
       fill.closePath();
     }
 
-    ctx.fillStyle = highlighted.has(country.name) ? highlight : land;
+    ctx.fillStyle = highlighted.has(country.name) || highlighted.has(countryName(country.name)) ? highlight : land;
     ctx.fill(fill, 'evenodd');
     ctx.stroke(outline);
   }

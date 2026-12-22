@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Avatar } from './MemberCard';
 import { countryOf, stageOf, tally, STAGES, teamLabel } from '../utils/stats';
+import { byName, matchesSearch } from '../utils/search';
 
 const TOP_COUNTRIES = 5;
 
@@ -26,6 +27,8 @@ function Panel({
   loading,
   error,
   onRetry,
+  groupsError,
+  onRetryGroups,
   onManage,
   onClose,
 }) {
@@ -36,17 +39,19 @@ function Panel({
   }, [members]);
 
   const roster = useMemo(() => {
-    const needle = query.trim().toLowerCase();
     return members
-      .filter(member => !country || countryOf(member) === country)
-      .filter(member =>
-        !needle ||
-        [member.name, member.title, member.university, member.location].some(field =>
-          field?.toLowerCase().includes(needle)
-        )
-      )
-      .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      .filter(member => (!country || countryOf(member) === country) && matchesSearch(member, query))
+      .sort(byName);
   }, [members, country, query]);
+
+  // An empty roster says which choices emptied it
+  const teamsFailed = Boolean(groupsError) && groups.length === 0;
+  const teamName = teamId !== 'all' && groups.find(group => group.id === teamId)?.name;
+  const nobody = [
+    query.trim() ? `Nobody matches “${query.trim()}”` : 'Nobody here yet',
+    country && ` in ${country}`,
+    teamName && ` on ${teamLabel(teamName)}`,
+  ].filter(Boolean).join('') + '.';
 
   const mostMembers = countries[0]?.[1] || 1;
 
@@ -95,11 +100,20 @@ function Panel({
                 <dd className="stat-value">{countries.length}</dd>
                 <dt className="stat-label">Countries</dt>
               </div>
-              <div className="stat">
-                <dd className="stat-value">{groups.length}</dd>
-                <dt className="stat-label">Teams</dt>
-              </div>
+              {!teamsFailed && (
+                <div className="stat">
+                  <dd className="stat-value">{groups.length}</dd>
+                  <dt className="stat-label">Teams</dt>
+                </div>
+              )}
             </dl>
+
+            {teamsFailed && (
+              <div className="notice" role="alert">
+                <p>The teams did not load.</p>
+                <button onClick={onRetryGroups}>Try again</button>
+              </div>
+            )}
 
             {groups.length > 0 && (
               <section className="block">
@@ -191,10 +205,17 @@ function Panel({
                 onChange={event => onQuery(event.target.value)}
               />
               {/* Always present, so screen readers announce the result as it changes */}
-              <p className={roster.length === 0 ? 'empty' : 'sr-only'} role="status">
-                {roster.length === 0
-                  ? 'Nobody matches that search.'
-                  : query.trim() && `${roster.length} ${roster.length === 1 ? 'person matches' : 'people match'}`}
+              <p className={roster.length === 0 ? 'empty' : 'sr-only'}>
+                <span role="status">
+                  {roster.length === 0
+                    ? nobody
+                    : query.trim() && `${roster.length} ${roster.length === 1 ? 'person matches' : 'people match'}`}
+                </span>{' '}
+                {roster.length === 0 && query.trim() && (country || teamName) && (
+                  <button className="text-button" onClick={() => onTeam('all')}>
+                    Search everyone
+                  </button>
+                )}
               </p>
               {roster.length > 0 && (
                 <ul className="roster-list">

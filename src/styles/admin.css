@@ -179,6 +179,12 @@
   font-size: 14px;
 }
 
+.auth-card .auth-error {
+  margin: 16px 0 0;
+  color: var(--navy);
+  font-weight: 500;
+}
+
 .auth-card .auth-note {
   margin: 20px 0 0;
   font-size: 12px;
@@ -415,6 +421,10 @@
   margin-bottom: 16px;
 }
 
+.admin-form-panel {
+  scroll-margin-top: 16px;
+}
+
 .form-group {
   position: relative;
   display: flex;
@@ -466,6 +476,11 @@
 
 .geocode-loading {
   font-size: 12px;
+  color: var(--slate);
+}
+
+.location-hint {
+  font-size: 13px;
   color: var(--slate);
 }
 
@@ -599,7 +614,28 @@
 /* Tables */
 
 .table-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
   margin-bottom: 12px;
+}
+
+.list-search {
+  width: 100%;
+  max-width: 260px;
+  padding: 8px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--white);
+  color: var(--navy);
+  font: inherit;
+  font-size: 14px;
+}
+
+.form-group .list-search {
+  max-width: none;
 }
 
 .table-container {

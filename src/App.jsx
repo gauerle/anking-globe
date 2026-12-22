@@ -1,24 +1,23 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
 import Panel from './components/Panel';
 import MemberCard from './components/MemberCard';
+import ErrorBoundary from './components/ErrorBoundary';
 import EmbedList from './components/EmbedList';
 import { useCards } from './hooks/useCards';
 import { useGroups } from './hooks/useGroups';
 import { countryOf, centroid, teamLabel } from './utils/stats';
+import { loadOrReload } from './utils/loadOnce';
+import { matchesSearch } from './utils/search';
 
-// A new deploy removes the old build's files; reload to pick up the new one
-const reloadOnMissing = load => () =>
-  load().catch(() => {
-    window.location.reload();
-    return new Promise(() => {});
-  });
+const reloadOnMissing = (name, load) => () =>
+  loadOrReload(name, load, { storage: () => sessionStorage, reload: () => window.location.reload() });
 
 // three.js is most of the code, so the globe arrives on its own while the rest of the page shows.
 // The build preloads its file alongside the main one (see vite.config.js).
-const Globe = lazy(reloadOnMissing(() => import('./components/Globe')));
+const Globe = lazy(reloadOnMissing('globe', () => import('./components/Globe')));
 
 // The admin page pulls in Firebase, so it loads only when opened
-const AdminPage = lazy(reloadOnMissing(() => import('./components/AdminPage')));
+const AdminPage = lazy(reloadOnMissing('admin', () => import('./components/AdminPage')));
 
 
 const params = new URLSearchParams(window.location.search);
@@ -52,7 +51,8 @@ const BASE = import.meta.env.BASE_URL;
 
 // The sentence shown for each kind of notice. Text from the URL itself is never shown.
 const NOTICES = {
-  success: 'Request handled.',
+  approved: 'Access approved.',
+  denied: 'Access denied.',
   info: 'This request was already handled.',
   error: 'That link did not work.',
 };
@@ -64,6 +64,10 @@ function readNotice() {
   return NOTICES[type] ? { type, message: NOTICES[type] } : null;
 }
 
+// The admin page has its own address, so Back returns from it and it can be bookmarked
+const ADMIN_HASH = '#admin';
+const pageInAddress = () => (!IS_EMBED && window.location.hash === ADMIN_HASH ? 'admin' : 'globe');
+
 // On phones the panel covers the globe once scrolled, so bring the globe back into view
 function showGlobe() {
   if (window.matchMedia('(max-width: 860px)').matches) {
@@ -72,9 +76,9 @@ function showGlobe() {
 }
 
 function App() {
-  const [page, setPage] = useState('globe');
+  const [page, setPage] = useState(pageInAddress);
   const { cards, loading, error, refetch } = useCards();
-  const { groups, refetch: refetchGroups } = useGroups();
+  const { groups, loading: groupsLoading, error: groupsError, refetch: refetchGroups } = useGroups();
 
   const [teamId, setTeamId] = useState(IS_EMBED ? EMBED_GROUP : 'all');
   const [country, setCountry] = useState(null);
@@ -84,6 +88,7 @@ function App() {
   const [focus, setFocus] = useState(null);
   const [notice, setNotice] = useState(null);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [globeFailed, setGlobeFailed] = useState(false);
   const [listOpen, setListOpen] = useState(false); // the embed's member list
   const [theme, setTheme] = useState(() =>
     (params.get('theme') || savedTheme()) === 'dark' ? 'dark' : 'light'
@@ -119,11 +124,23 @@ function App() {
 
   const team = teams.find(group => group.id === teamId);
 
+  // An embed made for one team never falls back to everyone
+  const teamMissing = IS_EMBED && EMBED_GROUP !== 'all' && !team;
+  const embedNote =
+    error || (teamMissing && groupsError)
+      ? 'The team did not load'
+      : loading || (teamMissing && groupsLoading)
+        ? 'Loading the team'
+        : teamMissing
+          ? 'This team is no longer listed'
+          : null;
+
   const members = useMemo(() => {
+    if (teamMissing) return [];
     if (!team) return cards;
     const ids = new Set(team.memberIds || []);
     return cards.filter(card => ids.has(card.id));
-  }, [cards, team]);
+  }, [cards, team, teamMissing]);
 
   const countryCount = useMemo(() => new Set(members.map(countryOf).filter(Boolean)).size, [members]);
   const selected = members.find(member => member.id === selectedId) || null;
@@ -135,6 +152,14 @@ function App() {
     const { lat, lng } = centroid(members);
     setFocus({ lat: Math.max(-30, Math.min(40, lat)), lng });
   }, [team?.id, members.length > 0]);
+
+  // Where the roster was when a phone jumped up to the globe, to return to when the card closes
+  const rosterScroll = useRef(null);
+  useEffect(() => {
+    if (selectedId || rosterScroll.current === null) return;
+    if (window.scrollY === 0) window.scrollTo(0, rosterScroll.current);
+    rosterScroll.current = null;
+  }, [selectedId]);
 
   const cardOpener = useRef(null);
   const selectMember = useCallback(
@@ -152,6 +177,7 @@ function App() {
       setListOpen(false);
       setSelectedId(id);
       setFocus({ lat: member.lat, lng: member.lng, zoom: true });
+      if (window.scrollY > 0) rosterScroll.current = window.scrollY;
       showGlobe();
     },
     [members, selectedId]
@@ -160,6 +186,7 @@ function App() {
   const selectCountry = useCallback(
     name => {
       setCountry(name);
+      rosterScroll.current = null;
       setSelectedId(null);
       if (!name) return;
       setFocus(centroid(members.filter(member => countryOf(member) === name)));
@@ -171,6 +198,7 @@ function App() {
   const selectTeam = useCallback(id => {
     setTeamId(id);
     setCountry(null);
+    rosterScroll.current = null;
     setSelectedId(null);
   }, []);
 
@@ -234,6 +262,42 @@ function App() {
     };
   }, []);
 
+  // Back and Forward move between the globe and the admin page. The admin page is asked first,
+  // since it may hold unsaved changes.
+  const mayLeaveAdmin = useRef(null);
+  useEffect(() => {
+    const onMove = () => {
+      const next = pageInAddress();
+      if (next === page) return;
+      if (page === 'admin' && mayLeaveAdmin.current && !mayLeaveAdmin.current()) {
+        window.history.pushState(null, '', ADMIN_HASH);
+        return;
+      }
+      setPage(next);
+      if (next === 'globe') {
+        refetch();
+        refetchGroups();
+      }
+    };
+    window.addEventListener('popstate', onMove);
+    return () => window.removeEventListener('popstate', onMove);
+  }, [page, refetch, refetchGroups]);
+
+  const openPage = next => {
+    const { pathname, search } = window.location;
+    window.history.pushState(null, '', pathname + search + (next === 'admin' ? ADMIN_HASH : ''));
+    setPage(next);
+  };
+
+  // What the country and the search leave, for the caption under the globe
+  const searching = query.trim();
+  const filtered = Boolean(country || searching);
+  const matching = members.filter(m => (!country || countryOf(m) === country) && matchesSearch(m, query)).length;
+  const clearFilters = () => {
+    setCountry(null);
+    setQuery('');
+  };
+
   if (page === 'admin' && FRAMED) {
     return (
       <div className="admin-page">
@@ -249,17 +313,38 @@ function App() {
 
   if (page === 'admin') {
     return (
-      <Suspense fallback={null}>
-        <AdminPage
-          onBack={() => {
-            setPage('globe');
-            refetch();
-            refetchGroups();
-          }}
-        />
-      </Suspense>
+      <ErrorBoundary
+        fallback={
+          <div className="load-failed">
+            <p role="alert">The admin page could not be shown.</p>
+            <button
+              className="pill-button solid"
+              onClick={() => {
+                openPage('globe');
+                window.location.reload();
+              }}
+            >
+              Back to the globe
+            </button>
+          </div>
+        }
+      >
+        <Suspense fallback={null}>
+          <AdminPage
+            mayLeave={mayLeaveAdmin}
+            onBack={() => {
+              openPage('globe');
+              setGlobeFailed(false);
+              refetch();
+              refetchGroups();
+            }}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
+
+  const memberCard = selected && <MemberCard key={selected.id} member={selected} onClose={() => setSelectedId(null)} />;
 
   return (
     <div className={`app ${IS_EMBED ? 'embed' : ''} ${panelOpen ? 'panel-open' : ''}`}>
@@ -279,7 +364,9 @@ function App() {
           loading={loading}
           error={error}
           onRetry={refetch}
-          onManage={() => setPage('admin')}
+          groupsError={groupsError}
+          onRetryGroups={refetchGroups}
+          onManage={() => openPage('admin')}
           onClose={() => setPanelOpen(false)}
         />
       )}
@@ -307,19 +394,21 @@ function App() {
           </header>
         )}
 
-        <div className="stage-controls">
-          <button
-            className="round-button"
-            onClick={() => setAutoRotate(on => !on)}
-            aria-pressed={autoRotate}
-            aria-label="Rotate the globe"
-            title={autoRotate ? 'Pause rotation' : 'Rotate the globe'}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              {autoRotate ? <path d="M6 4h4v16H6zM14 4h4v16h-4z" /> : <path d="M7 4v16l13-8z" />}
-            </svg>
-          </button>
-        </div>
+        {!globeFailed && (
+          <div className="stage-controls">
+            <button
+              className="round-button"
+              onClick={() => setAutoRotate(on => !on)}
+              aria-pressed={autoRotate}
+              aria-label="Rotate the globe"
+              title={autoRotate ? 'Pause rotation' : 'Rotate the globe'}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                {autoRotate ? <path d="M6 4h4v16H6zM14 4h4v16h-4z" /> : <path d="M7 4v16l13-8z" />}
+              </svg>
+            </button>
+          </div>
+        )}
 
         {!IS_EMBED && (
           <div className="caption">
@@ -330,6 +419,14 @@ function App() {
               <p>
                 {loading ? (
                   'Loading the team'
+                ) : filtered ? (
+                  <>
+                    {matching} of {members.length} members{country && ` in ${country}`}
+                    {searching && ` matching “${searching}”`}{' '}
+                    <button className="text-button" onClick={clearFilters}>
+                      Show everyone
+                    </button>
+                  </>
                 ) : (
                   <>
                     {team ? `${members.length} of ${cards.length} members` : `${members.length} maintainers and illustrators`}{' '}
@@ -362,28 +459,38 @@ function App() {
           />
         )}
 
-        <Suspense fallback={null}>
-          <Globe
-            members={members}
-            selectedId={selected?.id}
-            onSelect={selectMember}
-            autoRotate={autoRotate}
-            focus={focus}
-            country={country}
-            theme={theme}
-            embed={IS_EMBED}
-          >
-            {selected && <MemberCard key={selected.id} member={selected} onClose={() => setSelectedId(null)} />}
-          </Globe>
-        </Suspense>
+        <ErrorBoundary
+          onError={() => setGlobeFailed(true)}
+          fallback={
+            <div className="globe-failed">
+              {memberCard || <p role="alert">The 3D globe could not start in this browser.</p>}
+            </div>
+          }
+        >
+          <Suspense fallback={null}>
+            <Globe
+              members={members}
+              selectedId={selected?.id}
+              onSelect={selectMember}
+              autoRotate={autoRotate}
+              focus={focus}
+              country={country}
+              query={query}
+              theme={theme}
+              embed={IS_EMBED}
+            >
+              {memberCard}
+            </Globe>
+          </Suspense>
+        </ErrorBoundary>
         {IS_EMBED && (
           <p className="embed-caption">
             <img src={`${BASE}anking-icon.svg`} alt="AnKing" />
-            {team ? teamLabel(team.name) : 'AnKing team'} · {members.length}
+            {embedNote || `${team ? teamLabel(team.name) : 'AnKing team'} · ${members.length}`}
           </p>
         )}
 
-        {!IS_EMBED && (
+        {!IS_EMBED && !globeFailed && members.length > 0 && (
           <p className="hint">
             {TOUCH ? 'Drag to turn. Tap a photo to see who it is.' : 'Drag to turn. Click a photo to see who it is.'}
           </p>

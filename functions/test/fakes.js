@@ -175,6 +175,7 @@ function createBucket() {
         files.set(name, { buffer, options, public: false });
       },
       async makePublic() {
+        if (!files.has(name)) throw Object.assign(new Error('No such object'), { code: 404 });
         files.get(name).public = true;
       },
       async delete(options = {}) {
