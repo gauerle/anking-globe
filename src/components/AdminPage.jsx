@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 
 import { auth, signInWithGoogle, signOutUser, getCurrentToken } from '../config/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { API_BASE, getImageUrl, getAvatarUrl, cleanCards, cleanGroups, cleanUsers } from '../utils/api';
+import { initials, teamLabel } from '../utils/stats';
 import '../styles/admin.css';
 
 const Poster = lazy(() => import('./Poster'));
@@ -51,6 +52,7 @@ function AdminPage({ onBack }) {
   const [currentUser, setCurrentUser] = useState(null);
   
   // Tab state
+  const [formOpen, setFormOpen] = useState(false); // on narrow screens the form shows only when asked for
   const [activeTab, setActiveTab] = useState('members'); // 'members' or 'groups'
   
   const [cards, setCards] = useState([]);
@@ -82,6 +84,13 @@ function AdminPage({ onBack }) {
   
   const fileInputRef = useRef(null);
   const signingInRef = useRef(false);
+
+  // On narrow screens the form opens above the list, out of view of the row that was pressed
+  useEffect(() => {
+    if (!selectedCard && !selectedGroup) return;
+    const panel = document.querySelector('.admin-form-panel');
+    if (panel?.getBoundingClientRect().top < 0) panel.scrollIntoView();
+  }, [selectedCard, selectedGroup]);
 
   // Listen for Firebase auth state changes
   // Nothing one account loaded stays on screen for the next
@@ -576,10 +585,10 @@ function AdminPage({ onBack }) {
     return `${base}?${params.toString()}`;
   };
 
+  // The same words the embedded globe shows
   const getEmbedGroupName = () => {
-    if (embedGroup === 'all') return 'All Members';
     const group = groups.find(g => g.id === embedGroup);
-    return group ? group.name : 'All Members';
+    return group ? teamLabel(group.name) : 'The AnKing team';
   };
 
   const generateIframeCode = () => {
@@ -648,11 +657,44 @@ function AdminPage({ onBack }) {
       <div className="admin-header">
         <button className="back-button" onClick={onBack}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to Globe</button>
         <img src={import.meta.env.BASE_URL + 'anking-logo.svg'} alt="AnKing" className="admin-logo"/>
-        <h1>Member Management</h1>
         <div className="admin-user">
           {currentUser?.picture && <img src={currentUser.picture} alt="" className="user-avatar"/>}
           <span>{currentUser?.username || currentUser?.email}</span>
           {isAdmin && <span className="admin-badge">Admin</span>}
+          <button className="logout-btn" onClick={handleSignOut}>Sign Out</button>
+        </div>
+        <h1>Member Management</h1>
+      </div>
+
+      <div className="admin-bar">
+        <div className="admin-tabs">
+          <button 
+            className={`admin-tab ${activeTab === 'members' ? 'active' : ''}`}
+            onClick={() => setActiveTab('members')}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+              <circle cx="9" cy="7" r="4"/>
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+            </svg>
+            Members
+          </button>
+          <button 
+            className={`admin-tab ${activeTab === 'groups' ? 'active' : ''}`}
+            onClick={() => setActiveTab('groups')}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <rect x="3" y="3" width="7" height="7"/>
+              <rect x="14" y="3" width="7" height="7"/>
+              <rect x="14" y="14" width="7" height="7"/>
+              <rect x="3" y="14" width="7" height="7"/>
+            </svg>
+            Subgroups
+          </button>
+        </div>
+
+        <div className="admin-tools">
           {isAdmin && <button className={`user-mgmt-btn ${showUserManagement ? 'active' : ''}`} onClick={() => { setShowUserManagement(!showUserManagement); loadPendingUsers(); }}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Users{pendingUsers.length > 0 && <span className="pending-count">{pendingUsers.length}</span>}
           </button>}
@@ -675,7 +717,6 @@ function AdminPage({ onBack }) {
               {shrinking || `Shrink ${largePhotos.length} large ${largePhotos.length === 1 ? 'photo' : 'photos'}`}
             </button>
           )}
-          <button className="logout-btn" onClick={handleSignOut}>Sign Out</button>
         </div>
       </div>
 
@@ -780,38 +821,10 @@ function AdminPage({ onBack }) {
         </div>
       )}
 
-      {/* Tab Navigation */}
-      <div className="admin-tabs">
-        <button 
-          className={`admin-tab ${activeTab === 'members' ? 'active' : ''}`}
-          onClick={() => setActiveTab('members')}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
-            <circle cx="9" cy="7" r="4"/>
-            <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
-            <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
-          </svg>
-          Add Members
-        </button>
-        <button 
-          className={`admin-tab ${activeTab === 'groups' ? 'active' : ''}`}
-          onClick={() => setActiveTab('groups')}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <rect x="3" y="3" width="7" height="7"/>
-            <rect x="14" y="3" width="7" height="7"/>
-            <rect x="14" y="14" width="7" height="7"/>
-            <rect x="3" y="14" width="7" height="7"/>
-          </svg>
-          Subgroups
-        </button>
-      </div>
-
       {/* Members Tab Content */}
       {activeTab === 'members' && (
         <div className="admin-content">
-          <div className="admin-form-panel">
+          <div className={`admin-form-panel ${formOpen || selectedCard ? 'open' : ''}`}>
             <h2>{selectedCard ? 'Edit Member' : 'Add New Member'}</h2>
             <form onSubmit={saveCard}>
               <div className="form-group"><label>Name *</label><input type="text" value={formData.name} onChange={e => handleFormChange('name', e.target.value)} placeholder="John Doe" required/></div>
@@ -849,13 +862,13 @@ function AdminPage({ onBack }) {
             </form>
           </div>
           
-          <div className="admin-table-panel">
-            <div className="table-header"><h2>Members ({cards.length})</h2></div>
+          <div className="admin-table-panel cards">
+            <div className="table-header"><h2>Members ({cards.length})</h2>{!selectedCard && <button className="secondary new-member" aria-expanded={formOpen} onClick={() => setFormOpen(open => !open)}>{formOpen ? 'Close form' : 'New member'}</button>}</div>
             <div className="table-container">
               <table><thead><tr><th>Image</th><th>Name</th><th>Title</th><th>University</th><th>Location</th><th>Actions</th></tr></thead>
                 <tbody>{cards.map(c => <tr key={c.id} className={selectedCard?.id === c.id ? 'selected' : ''} onClick={() => selectCardForEdit(c)}>
-                  <td className="img-cell">{c.image ? <img src={getImageUrl(c.image)} alt={c.name}/> : <div className="no-image">?</div>}</td>
-                  <td className="name-cell">{c.name}</td><td>{c.title || '-'}</td><td className="uni-cell">{c.university || '-'}</td><td className="location-cell">{c.location}</td>
+                  <td className="img-cell">{c.image ? <img src={getImageUrl(c.image)} alt={c.name}/> : <div className="no-image">{initials(c.name)}</div>}</td>
+                  <td className="name-cell">{c.name}</td><td className="title-cell">{c.title || '-'}</td><td className="uni-cell">{c.university || '-'}</td><td className="location-cell">{c.location}</td>
                   <td className="actions-cell"><button className="edit-btn" onClick={e => { e.stopPropagation(); selectCardForEdit(c); }}>Edit</button><button className="delete-btn" onClick={e => { e.stopPropagation(); deleteCard(c.id); }}>Delete</button></td>
                 </tr>)}{cards.length === 0 && <tr><td colSpan="6" className="empty-row">No members yet.</td></tr>}</tbody>
               </table>
@@ -867,7 +880,7 @@ function AdminPage({ onBack }) {
       {/* Groups Tab Content */}
       {activeTab === 'groups' && (
         <div className="admin-content">
-          <div className="admin-form-panel">
+          <div className={`admin-form-panel ${formOpen || selectedGroup ? 'open' : ''}`}>
             <h2>{selectedGroup ? 'Edit Subgroup' : 'Create Subgroup'}</h2>
             <form onSubmit={saveGroup}>
               <div className="form-group">
@@ -911,7 +924,7 @@ function AdminPage({ onBack }) {
           </div>
           
           <div className="admin-table-panel">
-            <div className="table-header"><h2>Subgroups ({groups.length})</h2></div>
+            <div className="table-header"><h2>Subgroups ({groups.length})</h2>{!selectedGroup && <button className="secondary new-member" aria-expanded={formOpen} onClick={() => setFormOpen(open => !open)}>{formOpen ? 'Close form' : 'New subgroup'}</button>}</div>
             <div className="table-container">
               <table>
                 <thead>

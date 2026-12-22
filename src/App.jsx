@@ -91,14 +91,14 @@ function App() {
   const [focus, setFocus] = useState(null);
   const [notice, setNotice] = useState(null);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [touched, setTouched] = useState(false); // the globe has been used, so the hint can go
   const [theme, setTheme] = useState(() =>
     (params.get('theme') || savedTheme()) === 'dark' ? 'dark' : 'light'
   );
 
-  // The admin page keeps the light look
   useEffect(() => {
-    document.documentElement.dataset.theme = page === 'admin' ? 'light' : theme;
-  }, [theme, page]);
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
 
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -265,7 +265,10 @@ function App() {
         />
       )}
 
-      <main className="stage">
+      <main
+        className="stage"
+        onPointerDown={event => event.target.closest('.marker, .globe-canvas') && setTouched(true)}
+      >
         {!IS_EMBED && (
           <header className="topbar">
             <img className="brand" src={`${BASE}anking-logo.svg`} alt="AnKing" />
@@ -348,13 +351,18 @@ function App() {
         {IS_EMBED && (
           <p className="embed-caption">
             <img src={`${BASE}anking-icon.svg`} alt="AnKing" />
-            {team ? teamLabel(team.name) : 'AnKing team'} · {members.length}
+            {team ? teamLabel(team.name) : 'The AnKing team'}
+            {members.length > 0 && (
+              <span className="embed-count">
+                {members.length} {members.length === 1 ? 'member' : 'members'}
+              </span>
+            )}
           </p>
         )}
 
         {!IS_EMBED && (
-          <p className="hint">
-            {TOUCH ? 'Drag to turn. Tap a photo to see who it is.' : 'Drag to turn. Click a photo to see who it is.'}
+          <p className={`hint ${touched ? 'done' : ''}`}>
+            {TOUCH ? 'Drag to turn, pinch to zoom, tap a photo' : 'Drag to turn, scroll to zoom, click a photo'}
           </p>
         )}
       </main>

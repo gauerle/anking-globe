@@ -7,6 +7,13 @@ export function countryOf(member) {
   return COUNTRY_ALIASES[last] || last;
 }
 
+// A member's place with its country in English: "São Paulo, Brasil" -> "São Paulo, Brazil"
+export function placeOf(member) {
+  const parts = (member.location || '').split(',').map(part => part.trim());
+  // Some cities share their region's name ("Berlin, Berlin, Germany"), which is said once
+  return [...parts.slice(0, -1), countryOf(member)].filter((part, i, all) => part && part !== all[i - 1]).join(', ');
+}
+
 // "Phoenix, Arizona, United States" -> "Arizona"
 export function stateOf(member) {
   if (countryOf(member) !== 'United States') return null;

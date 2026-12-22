@@ -218,7 +218,7 @@ function Poster({ members, teamName, teams = [], teamId, onTeam, theme, onClose 
           <button className="pill-button gold" onClick={download} disabled={!ready}>
             Download image
           </button>
-          <button className="pill-button solid" onClick={onClose}>
+          <button className="pill-button" onClick={onClose}>
             Close
           </button>
         </div>

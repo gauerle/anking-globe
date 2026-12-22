@@ -26,11 +26,37 @@ const IDLE_FRAME_MS = 1000 / 30;
 // After a drag the globe keeps gliding for a moment, and that glide is drawn at full rate
 const SETTLE_MS = 1500;
 
-// Countries with members are painted in AnKing blue
+// Light mode is the day side and dark mode the night side. Countries with members are AnKing blue,
+// and the one chosen in the panel is gold.
 const PALETTES = {
-  light: { ocean: '#F4FBFE', rim: '#CDEBF9', land: '#A8D8F0', member: '#01B2EA', border: '#FFFFFF' },
-  dark: { ocean: '#17233A', rim: '#24334F', land: '#3A4B68', member: '#01B2EA', border: '#111827' },
+  light: {
+    ocean: '#C9EAFA', shade: '#72C2EA', haze: '#FFFFFF', air: '#7CCBF0', glow: 0.6, dim: 0.9,
+    land: '#FBFDFE', member: '#01B2EA', chosen: '#F1A648', border: '#B9DDEE',
+    coast: 'rgba(255, 255, 255, 0.24)', grid: 'rgba(1, 110, 160, 0.13)',
+  },
+  dark: {
+    ocean: '#1B3563', shade: '#0A152C', haze: '#2F9BD0', air: '#2E9FD8', glow: 0.55, dim: 0.75,
+    land: '#3B5078', member: '#0AA6DA', chosen: '#F1A648', border: '#12213F',
+    coast: 'rgba(90, 170, 220, 0.1)', grid: 'rgba(150, 200, 240, 0.09)',
+  },
 };
+
+// The sun stands over the viewer's left shoulder and stays there while the globe turns
+const SUN = 'const vec3 sun = vec3(-0.46, 0.56, 0.69);';
+const AIR = 1.14; // how far the glow around the globe reaches, in globe radii
+
+const SPHERE_VERTEX = `
+  varying vec3 vNormal;
+  varying vec3 vView;
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    vNormal = normalize(normalMatrix * normal);
+    vec4 place = modelViewMatrix * vec4(position, 1.0);
+    vView = place.xyz;
+    gl_Position = projectionMatrix * place;
+  }
+`;
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -117,28 +143,71 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     controls.rotateSpeed = 0.5;
     controls.autoRotateSpeed = 0.4;
 
-    // Ocean: flat pale blue that deepens slightly toward the rim
-    const ocean = new THREE.Mesh(
-      new THREE.SphereGeometry(RADIUS, 96, 48),
+    // The glow of the air: brightest at the globe's rim, gone at its own edge, fuller on the sunny side
+    const colours = {
+      ocean: { value: new THREE.Color() },
+      shade: { value: new THREE.Color() },
+      haze: { value: new THREE.Color() },
+      air: { value: new THREE.Color() },
+      glow: { value: 0 },
+      dim: { value: 1 },
+    };
+    const air = new THREE.Mesh(
+      new THREE.SphereGeometry(RADIUS * AIR, 64, 32),
       new THREE.ShaderMaterial({
-        uniforms: {
-          center: { value: new THREE.Color(PALETTES.light.ocean) },
-          rim: { value: new THREE.Color(PALETTES.light.rim) },
-        },
+        uniforms: colours,
+        side: THREE.BackSide,
+        transparent: true,
         vertexShader: `
-          varying vec3 vNormal;
+          varying vec3 vView;
+          varying vec3 vCenter;
           void main() {
-            vNormal = normalize(normalMatrix * normal);
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            vCenter = (modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+            vec4 place = modelViewMatrix * vec4(position, 1.0);
+            vView = place.xyz;
+            gl_Position = projectionMatrix * place;
           }
         `,
         fragmentShader: `
-          uniform vec3 center;
-          uniform vec3 rim;
-          varying vec3 vNormal;
+          uniform vec3 air;
+          uniform float glow;
+          varying vec3 vView;
+          varying vec3 vCenter;
+          ${SUN}
           void main() {
-            float edge = pow(1.0 - max(vNormal.z, 0.0), 2.2);
-            gl_FragColor = vec4(mix(center, rim, edge), 1.0);
+            // How near this line of sight passes to the middle of the globe
+            vec3 ray = normalize(vView);
+            vec3 nearest = ray * dot(vCenter, ray) - vCenter;
+            float height = (length(nearest) / ${RADIUS.toFixed(1)} - 1.0) / ${(AIR - 1).toFixed(2)};
+            float lit = 0.72 + 0.28 * dot(normalize(nearest), sun);
+            gl_FragColor = vec4(air, glow * lit * pow(clamp(1.0 - height, 0.0, 1.0), 2.4));
+            #include <colorspace_fragment>
+          }
+        `,
+      })
+    );
+    air.renderOrder = -1;
+    scene.add(air);
+
+    // Ocean: lit from the sun's side, with a thin haze where the globe curves away
+    const ocean = new THREE.Mesh(
+      new THREE.SphereGeometry(RADIUS, 96, 48),
+      new THREE.ShaderMaterial({
+        uniforms: colours,
+        transparent: true, // solid, but see-through layers are drawn last, and the air belongs behind it
+        vertexShader: SPHERE_VERTEX,
+        fragmentShader: `
+          uniform vec3 ocean;
+          uniform vec3 shade;
+          uniform vec3 haze;
+          varying vec3 vNormal;
+          varying vec3 vView;
+          ${SUN}
+          void main() {
+            vec3 normal = normalize(vNormal);
+            float light = smoothstep(-0.25, 0.95, dot(normal, sun));
+            float edge = pow(1.0 - max(dot(normal, normalize(-vView)), 0.0), 3.5);
+            gl_FragColor = vec4(mix(mix(shade, ocean, light), haze, edge * 0.7 * light), 1.0);
             #include <colorspace_fragment>
           }
         `,
@@ -155,8 +224,31 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     mapTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
     const land = new THREE.Mesh(
       new THREE.SphereGeometry(RADIUS + 0.15, 96, 48),
-      new THREE.MeshBasicMaterial({ map: mapTexture, transparent: true })
+      new THREE.ShaderMaterial({
+        uniforms: { ...colours, map: { value: mapTexture } },
+        transparent: true,
+        vertexShader: SPHERE_VERTEX,
+        fragmentShader: `
+          uniform sampler2D map;
+          uniform vec3 shade;
+          uniform vec3 haze;
+          uniform float dim;
+          varying vec3 vNormal;
+          varying vec3 vView;
+          varying vec2 vUv;
+          ${SUN}
+          void main() {
+            vec4 land = texture2D(map, vUv);
+            vec3 normal = normalize(vNormal);
+            float light = smoothstep(-0.25, 0.95, dot(normal, sun));
+            float edge = pow(1.0 - max(dot(normal, normalize(-vView)), 0.0), 3.5);
+            gl_FragColor = vec4(mix(land.rgb * mix(mix(vec3(dim), shade, 0.3), vec3(1.0), light), haze, edge * 0.6 * light), land.a);
+            #include <colorspace_fragment>
+          }
+        `,
+      })
     );
+    land.renderOrder = 1;
     land.visible = false;
     scene.add(land);
 
@@ -167,8 +259,9 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     };
 
     paintOcean.current = palette => {
-      ocean.material.uniforms.center.value.set(palette.ocean);
-      ocean.material.uniforms.rim.value.set(palette.rim);
+      for (const name of ['ocean', 'shade', 'haze', 'air']) colours[name].value.set(palette[name]);
+      colours.glow.value = palette.glow;
+      colours.dim.value = palette.dim;
       dirty = true;
     };
 
@@ -179,8 +272,8 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       mapCanvas.height = 1;
     };
     let lastPaint = null;
-    paintLand.current = (countries, highlighted, palette) => {
-      lastPaint = [countries, highlighted, palette];
+    paintLand.current = (countries, highlighted, palette, chosen) => {
+      lastPaint = [countries, highlighted, palette, chosen];
       mapCanvas.width = MAP_WIDTH;
       mapCanvas.height = MAP_WIDTH / 2;
       const ctx = mapCanvas.getContext('2d');
@@ -190,6 +283,10 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
         land: palette.land,
         highlight: palette.member,
         highlighted,
+        chosen,
+        chosenFill: palette.chosen,
+        coast: palette.coast,
+        grid: palette.grid,
         border: palette.border,
         lineWidth: (2.5 * MAP_WIDTH) / 4096,
       });
@@ -423,6 +520,8 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       renderer.domElement.removeEventListener('webglcontextrestored', onRestored);
       invalidate.current = () => {};
       controls.dispose();
+      air.geometry.dispose();
+      air.material.dispose();
       ocean.geometry.dispose();
       ocean.material.dispose();
       land.geometry.dispose();
@@ -461,21 +560,21 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
   useEffect(() => {
     const palette = PALETTES[theme] || PALETTES.light;
     const highlighted = new Set(members.map(countryOf));
-    const key = `${theme}|${[...highlighted].sort().join('|')}`;
+    const key = `${theme}|${country}|${[...highlighted].sort().join('|')}`;
     let current = true;
     paintOcean.current?.(palette);
     if (key === painted.current) return undefined;
     loadCountries()
       .then(countries => {
         if (!current || !paintLand.current) return;
-        paintLand.current(countries, highlighted, palette);
+        paintLand.current(countries, highlighted, palette, country);
         painted.current = key;
       })
       .catch(() => {});
     return () => {
       current = false;
     };
-  }, [members, theme]);
+  }, [members, theme, country]);
 
   // Closing the card pulls back to the full globe
   useEffect(() => {
@@ -549,8 +648,8 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
 
   return (
     <>
-      <div className="globe-canvas" ref={hostRef} />
-      <div className={`markers ${intro ? 'intro' : ''}`} ref={markersRef} onPointerDown={startPress}>
+      <div className={`globe-canvas ${zoomed ? 'zoomed' : ''}`} ref={hostRef} />
+      <div className={`markers ${intro ? 'intro' : ''} ${zoomed ? 'zoomed' : ''}`} ref={markersRef} onPointerDown={startPress}>
         {members.map((member, index) => (
           <button
             key={member.id}

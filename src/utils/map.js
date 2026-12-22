@@ -22,12 +22,35 @@ export const loadStates = () => loadOutlines('us-states.json');
 // Edges the data adds where it cuts a country at the date line or the south pole
 const isCut = (lng, lat) => Math.abs(lng) > 179.9 || lat < -89.9;
 
-// Paints every country through project(lng, lat) -> [x, y]; highlighted names get their own fill
-export function paintMap(ctx, list, { project, land, highlight, highlighted, border, lineWidth }) {
-  ctx.lineJoin = 'round';
+// Lines every 15 degrees, as in an atlas
+function paintGrid(ctx, project, colour, lineWidth) {
+  const lines = new Path2D();
+  for (let lng = -180; lng < 180; lng += 15) {
+    lines.moveTo(...project(lng, 75));
+    lines.lineTo(...project(lng, -75));
+  }
+  for (let lat = -75; lat <= 75; lat += 15) {
+    lines.moveTo(...project(-180, lat));
+    lines.lineTo(...project(180, lat));
+  }
   ctx.lineWidth = lineWidth;
-  ctx.strokeStyle = border;
+  ctx.strokeStyle = colour;
+  ctx.stroke(lines);
+}
 
+// Paints every country through project(lng, lat) -> [x, y]. Highlighted names get their own fill,
+// and the chosen one another. With `coast` set, the sea grows paler in steps toward the land;
+// with `grid` set, it carries latitude and longitude lines.
+export function paintMap(
+  ctx,
+  list,
+  { project, land, highlight, highlighted, chosen, chosenFill, border, lineWidth, coast, grid }
+) {
+  if (grid) paintGrid(ctx, project, grid, lineWidth * 0.8);
+  ctx.lineJoin = 'round';
+
+  const shapes = [];
+  const coasts = new Path2D();
   for (const country of list) {
     const fill = new Path2D();
     const outline = new Path2D();
@@ -49,7 +72,22 @@ export function paintMap(ctx, list, { project, land, highlight, highlighted, bor
       fill.closePath();
     }
 
-    ctx.fillStyle = highlighted.has(country.name) ? highlight : land;
+    shapes.push([country.name, fill, outline]);
+    if (coast) coasts.addPath(outline);
+  }
+
+  if (coast) {
+    ctx.strokeStyle = coast;
+    for (const reach of [22, 13, 6]) {
+      ctx.lineWidth = lineWidth * reach;
+      ctx.stroke(coasts);
+    }
+  }
+
+  ctx.lineWidth = lineWidth;
+  ctx.strokeStyle = border;
+  for (const [name, fill, outline] of shapes) {
+    ctx.fillStyle = chosen && name === chosen ? chosenFill : highlighted.has(name) ? highlight : land;
     ctx.fill(fill, 'evenodd');
     ctx.stroke(outline);
   }
