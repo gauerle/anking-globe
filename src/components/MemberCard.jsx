@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { getImageUrl } from '../utils/api';
-import { initials, placeOf } from '../utils/stats';
+import { initials } from '../utils/stats';
 
 export function Avatar({ member, size = '' }) {
   const [status, setStatus] = useState('loading');
@@ -33,7 +33,7 @@ function MemberCard({ member, onClose }) {
         <p className="member-name">{member.name}</p>
         {member.title && <p className="member-title">{member.title}</p>}
         {member.university && <p className="member-meta">{member.university}</p>}
-        <p className="member-meta">{placeOf(member)}</p>
+        <p className="member-meta">{member.location}</p>
       </div>
       <button className="member-close" onClick={onClose} aria-label="Close">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">

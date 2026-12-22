@@ -1,53 +1,41 @@
-/* AnKing tokens: logo blue and gold, site navy, derived washes.
-   Blue marks where the team is; gold marks what is chosen, and the one main button. */
+/* AnKing tokens: logo blue and gold, site navy, derived washes */
 :root {
   --blue: #01B2EA;
   --gold: #F1A648;
+  --gold-button: #DDA34E;
   --navy: #111827;
   --white: #FFFFFF;
 
-  /* Theme colours: daylight here, night below */
-  --sky: #D8EFFB; /* top of the page */
-  --page: #FFFFFF; /* its foot */
+  /* Theme colours: light here, dark below */
   --surface: #FFFFFF;
   --ink: #111827;
-  --slate: #536074;
-  --hairline: #DFE6EE;
-  --field: #7F8CA0; /* outlines of fields, 3:1 on the surface */
+  --slate: #5F6B7B;
+  --hairline: #E5E7EB;
   --sky-wash: #EAF7FD;
-  --gold-wash: #FFF1DC;
-  --muted-bar: #C9D5E1;
-  --shadow: 0 1px 2px rgba(12, 52, 84, 0.08), 0 14px 36px rgba(12, 52, 84, 0.18);
+  --gold-wash: #FFF4E3;
+  --muted-bar: #D5DCE5;
+  --glow: #DDF2FC;
 
-  --font-display: 'Rajdhani', system-ui, sans-serif; /* titles, names, numbers, buttons */
-  --font-read: 'Poppins', system-ui, sans-serif; /* everything read as text */
-
-  /* Type sizes */
-  --text-s: 13px;
-  --text-m: 15px;
-  --text-l: 18px;
-  --text-xl: 24px;
-  --text-2xl: 34px;
+  --font-display: 'Rajdhani', system-ui, sans-serif;
+  --font-body: 'Rajdhani', system-ui, sans-serif;
+  --font-read: 'Poppins', system-ui, sans-serif; /* chart labels and captions */
 
   --radius: 24px;
   --radius-sm: 12px;
-  --panel-width: 420px;
+  --panel-width: 400px;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --slide: 520ms;
 }
 
 [data-theme='dark'] {
-  --sky: #060C1B;
-  --page: #0B1429;
-  --surface: #111C35;
+  --surface: #111827;
   --ink: #FFFFFF;
-  --slate: #AAB7CB;
-  --hairline: #263655;
-  --field: #6B7FA3;
-  --sky-wash: #1A2948;
-  --gold-wash: #3D3222;
-  --muted-bar: #38496B;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 14px 36px rgba(0, 0, 0, 0.5);
+  --slate: #A6B1C2;
+  --hairline: #2A364B;
+  --sky-wash: #18243A;
+  --gold-wash: #33291A;
+  --muted-bar: #2C3A52;
+  --glow: #1C2C49;
   color-scheme: dark;
 }
 
@@ -70,12 +58,12 @@ html, body, #root {
 }
 
 body {
-  background: var(--page);
+  background: var(--surface);
   color: var(--ink);
-  font-family: var(--font-read);
-  font-weight: 400;
-  font-size: var(--text-m);
-  line-height: 1.5;
+  font-family: var(--font-body);
+  font-weight: 500;
+  font-size: 16px;
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -139,128 +127,102 @@ button {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  scroll-padding-top: 260px; /* the pinned heading */
-  padding: 0 var(--pad) 20px;
+  padding: 0 var(--pad) 12px;
 }
 
-/* The heading, search and team filter stay in view while the list scrolls */
+/* The heading stays in view while the roster scrolls, so Close is always in reach.
+   Its wrapper steps aside so the heading sticks to the whole scroll area. */
+header.intro {
+  display: contents;
+}
+
 .panel-head {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
   margin: 0 calc(-1 * var(--pad));
-  padding: 24px var(--pad) 0;
+  padding: var(--pad) var(--pad) 10px;
   background: var(--surface);
 }
 
-.panel-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.panel-title h1 {
+.intro h1 {
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: var(--text-2xl);
+  font-size: 34px;
   line-height: 1;
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
 }
 
-/* Two views of the team: its people, and its numbers */
-
-.views {
-  display: flex;
-  gap: 24px;
-  margin: 18px calc(-1 * var(--pad)) 0;
-  padding: 0 var(--pad);
-  border-bottom: 1px solid var(--hairline);
-}
-
-.view {
-  margin-bottom: -1px;
-  padding: 8px 0 10px;
-  border-bottom: 3px solid transparent;
-  font-family: var(--font-display);
-  font-weight: 700;
-  font-size: var(--text-l);
-  line-height: 1.2;
+.intro p {
+  margin-top: 10px;
   color: var(--slate);
-  transition: color 150ms ease, border-color 150ms ease;
-}
-
-.view:hover {
-  color: var(--ink);
-}
-
-.view[aria-pressed='true'] {
-  border-color: var(--gold);
-  color: var(--ink);
-}
-
-.filtered {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 14px;
-  padding: 10px 16px;
-  border-radius: var(--radius-sm);
-  background: var(--gold-wash);
+  max-width: 34ch;
 }
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(3, auto);
-  justify-content: space-between;
+  grid-template-columns: repeat(3, 1fr);
   margin-top: 24px;
+  border-top: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
 }
 
+.stat {
+  padding: 16px 0;
+}
 
+.stat + .stat {
+  padding-left: 16px;
+  border-left: 1px solid var(--hairline);
+}
 
 .stat-value {
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: 52px;
-  line-height: 0.9;
+  font-size: 40px;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
-}
-
-.stats .stat {
-  display: flex;
-  flex-direction: column;
 }
 
 .stat-label {
   margin-top: 4px;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 14px;
   color: var(--slate);
 }
 
 .block {
-  margin-top: 32px;
+  margin-top: 28px;
 }
 
 .block-title {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: 20px;
-  line-height: 1.2;
+  font-size: 16px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .block-note {
-  font-family: var(--font-read);
-  font-weight: 400;
-  font-size: var(--text-s);
+  font-family: var(--font-body);
+  font-weight: 500;
+  font-size: 14px;
+  text-transform: none;
+  letter-spacing: 0;
   color: var(--slate);
 }
 
 .text-button {
-  min-height: 24px;
-  font-size: var(--text-s);
+  font-size: 14px;
   color: var(--slate);
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -275,18 +237,17 @@ button {
 .chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   margin-top: 12px;
 }
 
 .chip {
-  padding: 6px 12px;
-  border: 1px solid transparent;
+  padding: 7px 14px;
+  border: 1px solid var(--hairline);
   border-radius: 999px;
-  background: var(--sky-wash);
   font-family: var(--font-display);
   font-weight: 600;
-  font-size: var(--text-m);
+  font-size: 14px;
   line-height: 1.2;
   text-align: left;
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
@@ -305,11 +266,11 @@ button {
 .chip-count {
   margin-left: 6px;
   font-weight: 700;
-  opacity: 0.75;
+  opacity: 0.6;
   font-variant-numeric: tabular-nums;
 }
 
-/* Countries: blue like their place on the globe, gold when chosen */
+/* Countries: one highlighted bar, the rest muted */
 
 .country-list {
   margin-top: 8px;
@@ -318,47 +279,48 @@ button {
 
 .country-row {
   display: grid;
-  grid-template-columns: 124px 1fr 28px;
+  grid-template-columns: 116px 1fr 24px;
   align-items: center;
   gap: 12px;
-  width: calc(100% + 20px);
-  margin: 0 -10px;
-  padding: 7px 10px;
-  border-radius: var(--radius-sm);
+  width: calc(100% + 16px);
+  margin: 0 -8px;
+  padding: 6px 8px;
+  border-radius: 8px;
   text-align: left;
   transition: background-color 150ms ease;
 }
 
-.country-row:hover {
+.country-row:hover,
+.country-row[aria-pressed='true'] {
   background: var(--sky-wash);
 }
 
-.country-row[aria-pressed='true'] {
-  background: var(--gold-wash);
-  box-shadow: inset 3px 0 0 var(--gold);
-}
-
 .country-name {
+  font-family: var(--font-read);
+  font-weight: 400;
+  font-size: 13px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
 .country-bar {
-  height: 10px;
-  border-radius: 5px;
-  background: var(--blue);
+  height: 8px;
+  border-radius: 4px;
+  background: var(--muted-bar);
+  transform-origin: left;
   transition: background-color 150ms ease;
 }
 
+.country-list:not(:has([aria-pressed='true'])) li:first-child .country-bar,
 .country-row[aria-pressed='true'] .country-bar {
-  background: var(--gold);
+  background: var(--blue);
 }
 
 .country-count {
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: var(--text-l);
+  font-size: 16px;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
@@ -381,9 +343,11 @@ button {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 18px;
-  margin-top: 12px;
+  margin-top: 10px;
   list-style: none;
-  font-size: var(--text-s);
+  font-family: var(--font-read);
+  font-weight: 400;
+  font-size: 13px;
 }
 
 .stage-legend li {
@@ -401,8 +365,7 @@ button {
 .stage-legend strong {
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: var(--text-l);
-  line-height: 1;
+  font-size: 15px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -411,10 +374,9 @@ button {
 .search {
   display: block;
   width: 100%;
-  height: 46px;
-  margin-top: 18px;
-  padding: 0 18px;
-  border: 1px solid var(--field);
+  margin-top: 12px;
+  padding: 10px 16px;
+  border: 1px solid var(--hairline);
   border-radius: 999px;
   font: inherit;
   color: var(--ink);
@@ -426,8 +388,7 @@ button {
 }
 
 .search:focus {
-  outline: 2px solid var(--blue);
-  outline-offset: 1px;
+  outline: none;
   border-color: var(--ink);
 }
 
@@ -439,10 +400,10 @@ button {
 .roster-row {
   display: flex;
   align-items: center;
-  gap: 14px;
-  width: calc(100% + 20px);
-  margin: 0 -10px;
-  padding: 9px 10px;
+  gap: 12px;
+  width: calc(100% + 16px);
+  margin: 0 -8px;
+  padding: 8px;
   border-radius: var(--radius-sm);
   text-align: left;
   transition: background-color 150ms ease;
@@ -454,7 +415,6 @@ button {
 
 .roster-row[aria-current='true'] {
   background: var(--gold-wash);
-  box-shadow: inset 3px 0 0 var(--gold);
 }
 
 .roster-text {
@@ -468,16 +428,17 @@ button {
 
 .roster-name {
   font-family: var(--font-display);
-  font-weight: 700;
-  font-size: var(--text-l);
-  line-height: 1.2;
+  font-weight: 600;
+  font-size: 16px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
 .roster-meta {
-  font-size: var(--text-s);
+  font-family: var(--font-read);
+  font-weight: 400;
+  font-size: 12px;
   color: var(--slate);
   overflow: hidden;
   white-space: nowrap;
@@ -492,9 +453,11 @@ button {
 .panel-footer {
   display: flex;
   justify-content: flex-end;
-  gap: 16px;
+  gap: 12px;
   padding: 12px 28px;
   border-top: 1px solid var(--hairline);
+  font-size: 14px;
+  color: var(--slate);
 }
 
 /* Avatar: photo, or initials when there is none */
@@ -503,14 +466,14 @@ button {
   flex: none;
   display: grid;
   place-items: center;
-  width: 48px;
-  height: 48px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
   overflow: hidden;
   background: var(--sky-wash);
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: var(--text-l);
+  font-size: 15px;
   color: var(--ink);
 }
 
@@ -535,66 +498,44 @@ button {
 }
 
 .avatar.large {
-  width: 104px;
-  height: 104px;
-  font-size: var(--text-2xl);
-  box-shadow: 0 0 0 3px var(--surface), 0 0 0 6px var(--gold);
+  width: 88px;
+  height: 88px;
+  font-size: 28px;
+  box-shadow: 0 0 0 3px var(--gold-wash);
 }
 
 /* Stage: the globe and everything pinned to it */
 
 .stage {
-  --caption: 0px; /* room under the globe for the title and button */
-  --title: 34%; /* room beside it, on wide screens */
+  --caption: 168px; /* room under the globe for the title and button */
 
   position: relative;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: linear-gradient(var(--sky), var(--page) 85%);
-}
-
-/* An embedded globe sits on somebody else's page, which is most often white */
-.app.embed .stage {
   background: var(--surface);
 }
 
-/* At night the stars are out. Two tiles of different sizes keep the pattern from showing. */
-[data-theme='dark'] .stage::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(circle at 12% 18%, rgba(255, 255, 255, 0.75) 0.8px, transparent 1.5px) 0 0 / 370px 410px,
-    radial-gradient(circle at 71% 9%, rgba(255, 255, 255, 0.4) 0.7px, transparent 1.3px) 0 0 / 370px 410px,
-    radial-gradient(circle at 43% 63%, rgba(255, 255, 255, 0.5) 0.7px, transparent 1.3px) 0 0 / 370px 410px,
-    radial-gradient(circle at 88% 79%, rgba(255, 255, 255, 0.3) 0.8px, transparent 1.4px) 0 0 / 370px 410px,
-    radial-gradient(circle at 27% 41%, rgba(255, 255, 255, 0.35) 0.7px, transparent 1.3px) 0 0 / 530px 610px,
-    radial-gradient(circle at 62% 86%, rgba(255, 255, 255, 0.6) 0.8px, transparent 1.5px) 0 0 / 530px 610px,
-    radial-gradient(circle at 81% 33%, rgba(241, 166, 72, 0.7) 0.9px, transparent 1.7px) 0 0 / 530px 610px;
-  pointer-events: none;
+.app.panel-open .stage,
+.app.embed .stage {
+  --caption: 0px;
 }
 
 .globe-canvas,
 .markers {
   position: absolute;
-  inset: 0 0 var(--caption) var(--title);
+  inset: 64px 0 var(--caption) 0;
   transition: inset var(--slide) var(--ease-out);
 }
 
-.app.panel-open .stage,
-.app.embed .stage {
-  --title: 0px;
+.app.embed .globe-canvas,
+.app.embed .markers {
+  inset: 0;
 }
 
-/* Moved in close, the globe reaches past its own space, so it fades out before the title */
-.app:not(.embed, .panel-open) .globe-canvas.zoomed,
-.app:not(.embed, .panel-open) .markers.zoomed {
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 16%);
-  mask-image: linear-gradient(to right, transparent, #000 16%);
-}
-
+/* A soft halo hugs the rim of the globe */
 .globe-canvas {
+  background: radial-gradient(circle closest-side, var(--glow) 86%, transparent 100%);
   animation: globe-in 1200ms var(--ease-out) both;
 }
 
@@ -609,36 +550,27 @@ button {
   position: absolute;
   z-index: 6;
   inset: 0 0 auto 0;
-  height: 84px;
+  height: 64px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 28px 0 clamp(28px, 4.4vw, 80px);
-  pointer-events: none;
+  padding: 0 20px;
   animation: fade 700ms ease 200ms both;
 }
 
-.topbar > * {
-  pointer-events: auto;
-}
-
-.app.panel-open .topbar {
-  padding-left: 28px;
-}
-
-/* A zoomed globe fades out under the bar, so the logo stays readable */
-.app:has(.globe-canvas.zoomed) .topbar::before {
+/* A zoomed globe fades out under the bar instead of ending on a hard line */
+.topbar::before {
   content: '';
   position: absolute;
   z-index: -1;
-  inset: 0 0 -60px 0;
-  background: linear-gradient(color-mix(in srgb, var(--sky) 92%, transparent) 25%, transparent);
+  inset: 0 0 -40px 0;
+  background: linear-gradient(var(--surface) 60%, transparent);
   pointer-events: none;
 }
 
 .brand {
   display: block;
-  height: 36px;
+  height: 30px;
   width: auto;
 }
 
@@ -648,19 +580,23 @@ button {
   gap: 10px;
 }
 
-/* Title beside the globe, shown while the panel is closed. The panel slides in over its place. */
+/* Title under the globe, shown while the panel is closed */
 
 .caption {
   position: absolute;
   z-index: 5;
   left: 0;
-  top: 0;
+  right: 0;
   bottom: 0;
-  width: 40%;
+  min-height: calc(var(--caption) + 110px);
   display: grid;
-  align-content: center;
-  justify-items: start;
-  padding: 0 0 4vh clamp(28px, 4.4vw, 80px);
+  align-content: end;
+  justify-items: center;
+  gap: 6px;
+  padding: 0 20px 32px;
+  text-align: center;
+  /* Solid under the title, fading out over the bottom of the globe */
+  background: linear-gradient(to top, var(--surface) var(--caption), transparent);
   pointer-events: none;
   transition: opacity 260ms ease, transform var(--slide) var(--ease-out), visibility 0s;
 }
@@ -682,33 +618,27 @@ button {
 }
 
 .caption h1 {
-  max-width: 7ch;
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: clamp(56px, 7.4vw, 132px);
-  line-height: 0.84;
-  letter-spacing: -0.02em;
-  overflow-wrap: break-word;
+  font-size: 36px;
+  line-height: 1;
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
 }
 
 .caption p {
-  max-width: 24ch;
-  margin-top: 24px;
   color: var(--slate);
-  font-size: clamp(16px, 1.3vw, 20px);
+  font-size: 17px;
   text-wrap: balance;
 }
 
 .caption .pill-button {
-  height: 54px;
-  margin-top: 30px;
-  padding: 0 30px;
-  font-size: 20px;
+  margin-top: 10px;
 }
 
 .app.panel-open .caption {
   opacity: 0;
-  transform: translateX(-24px);
+  transform: translateY(12px);
   visibility: hidden;
   transition: opacity 200ms ease, transform var(--slide) var(--ease-out), visibility 0s 200ms;
 }
@@ -798,43 +728,9 @@ button {
   width: var(--pin);
   height: var(--pin);
   font-size: calc(var(--pin) * 0.36);
-  border: 2.5px solid #fff;
-  box-shadow: 0 2px 8px rgba(8, 42, 70, 0.4);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 5px rgba(17, 24, 39, 0.35);
   transition: transform 180ms var(--ease-out), box-shadow 180ms ease, opacity 300ms ease;
-}
-
-/* At night every member is a light on the globe */
-[data-theme='dark'] .avatar.pin {
-  border-color: #FFE3BC;
-  box-shadow: 0 0 calc(var(--pin) * 0.5) rgba(241, 166, 72, 0.6), 0 1px 4px rgba(0, 0, 0, 0.5);
-}
-
-/* One photo standing for a crowd carries the number of others behind it */
-.marker[data-more]::after {
-  content: attr(data-more);
-  position: absolute;
-  right: -9px;
-  bottom: -6px;
-  min-width: 20px;
-  padding: 1px 4px;
-  border: 2px solid var(--surface);
-  border-radius: 999px;
-  background: var(--ink);
-  color: var(--surface);
-  font-family: var(--font-display);
-  font-weight: 700;
-  font-size: 12px;
-  line-height: 1.1;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
-.marker[data-more] {
-  z-index: 1;
-}
-
-.marker.away[data-more]::after {
-  opacity: 0.3;
 }
 
 .marker[aria-pressed='true'] {
@@ -843,8 +739,7 @@ button {
 
 .marker[aria-pressed='true'] .avatar.pin {
   transform: scale(1.3);
-  border-color: #fff;
-  box-shadow: 0 0 0 3.5px var(--gold), 0 4px 16px rgba(8, 24, 48, 0.45);
+  box-shadow: 0 0 0 3px var(--gold), 0 2px 10px rgba(17, 24, 39, 0.35);
 }
 
 .marker[aria-pressed='true']::before {
@@ -883,7 +778,7 @@ button {
   left: 0;
   top: 0;
   z-index: 4;
-  width: 392px;
+  width: 340px;
   pointer-events: auto;
   will-change: transform;
 }
@@ -892,13 +787,14 @@ button {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 22px;
-  padding: 22px 24px;
+  gap: 16px;
+  padding: 18px 20px;
+  border: 1px solid var(--hairline);
   border-radius: var(--radius);
   background: var(--surface);
-  box-shadow: var(--shadow);
+  box-shadow: 0 8px 28px rgba(17, 24, 39, 0.14);
   transform-origin: bottom center;
-  animation: card-in 240ms var(--ease-out);
+  animation: card-in 200ms var(--ease-out);
 }
 
 @keyframes card-in {
@@ -909,22 +805,23 @@ button {
 }
 
 .member-name {
-  padding-right: 22px;
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: 26px;
-  line-height: 1.02;
+  font-size: 21px;
+  line-height: 1.1;
+  padding-right: 24px;
 }
 
 .member-title {
-  margin: 6px 0 8px;
+  margin-top: 4px;
   font-weight: 500;
-  line-height: 1.35;
+  font-size: 15px;
 }
 
 .member-meta {
-  font-size: var(--text-s);
-  line-height: 1.45;
+  font-family: var(--font-read);
+  font-weight: 400;
+  font-size: 12px;
   color: var(--slate);
 }
 
@@ -962,7 +859,7 @@ button {
 
 .member-dock .member-card-body {
   width: 100%;
-  max-width: 440px;
+  max-width: 420px;
   pointer-events: auto;
 }
 
@@ -971,34 +868,30 @@ button {
 .stage-controls {
   position: absolute;
   z-index: 6;
-  right: 28px;
-  bottom: 28px;
+  right: 20px;
+  bottom: 20px;
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.zoom-out {
-  position: absolute;
-  z-index: 6;
-  right: 28px;
-  bottom: 82px;
 }
 
 .pill-button {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 42px;
-  padding: 0 20px;
-  border: 1px solid var(--field);
+  height: 40px;
+  padding: 0 18px;
+  border: 1px solid var(--hairline);
   border-radius: 999px;
   background: var(--surface);
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: 17px;
+  font-size: 15px;
+  letter-spacing: 0.02em;
   white-space: nowrap;
   transition: border-color 150ms ease, background-color 150ms ease, transform 160ms var(--ease-out);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .pill-button:hover {
@@ -1010,8 +903,8 @@ button {
 }
 
 .pill-button.gold {
-  border-color: var(--gold);
-  background: var(--gold);
+  border-color: var(--gold-button);
+  background: var(--gold-button);
   color: #111827;
 }
 
@@ -1030,7 +923,7 @@ button {
 }
 
 .pill-button.gold:hover {
-  background: color-mix(in srgb, var(--gold) 86%, #fff);
+  border-color: var(--ink);
 }
 
 .pill-button:disabled {
@@ -1039,11 +932,10 @@ button {
 }
 
 .round-button {
-  flex: none;
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 40px;
+  height: 40px;
   border: 1px solid var(--hairline);
   border-radius: 50%;
   background: var(--surface);
@@ -1061,43 +953,26 @@ button {
 .hint {
   position: absolute;
   z-index: 6;
-  left: clamp(28px, 4.4vw, 80px);
-  bottom: 34px;
-  font-size: var(--text-s);
+  left: 24px;
+  bottom: 28px;
+  font-size: 14px;
   color: var(--slate);
-  transition: opacity 400ms ease;
-}
-
-/* It has done its work once the globe has been touched */
-.hint.done,
-.app.panel-open .hint {
-  opacity: 0;
-  pointer-events: none;
 }
 
 .embed-caption {
   position: absolute;
-  z-index: 5;
   left: 20px;
-  top: 18px;
+  top: 20px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: var(--text-xl);
-  line-height: 1;
+  font-size: 16px;
 }
 
 .embed-caption img {
-  height: 32px;
-}
-
-.embed-count {
-  font-family: var(--font-read);
-  font-weight: 400;
-  font-size: var(--text-s);
-  color: var(--slate);
+  height: 28px;
 }
 
 /* Export image: a full-screen preview of the poster */
@@ -1126,7 +1001,8 @@ button {
   margin-right: 8px;
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: var(--text-xl);
+  font-size: 22px;
+  text-transform: uppercase;
 }
 
 .poster-field {
@@ -1134,7 +1010,7 @@ button {
   gap: 4px;
   flex: 1 1 200px;
   max-width: 300px;
-  font-size: var(--text-s);
+  font-size: 14px;
   color: var(--slate);
 }
 
@@ -1144,11 +1020,9 @@ button {
 
 .poster-field input,
 .poster-field select {
-  width: 100%;
-  min-width: 0;
-  height: 42px;
-  padding: 0 14px;
-  border: 1px solid var(--field);
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
   font: inherit;
   font-size: 16px;
@@ -1157,6 +1031,8 @@ button {
 }
 
 .poster-field select {
+  width: 100%;
+  min-width: 0;
   text-overflow: ellipsis;
 }
 
@@ -1181,7 +1057,7 @@ button {
 
 .poster-status {
   margin-right: 6px;
-  font-size: var(--text-s);
+  font-size: 14px;
   color: var(--slate);
 }
 
@@ -1265,8 +1141,7 @@ button {
   }
 
   .stage {
-    --caption: 226px;
-    --title: 0px;
+    --caption: 178px;
 
     order: -1;
     position: sticky;
@@ -1281,38 +1156,21 @@ button {
     height: 52svh;
   }
 
-  .app.embed .stage {
-    --caption: 0px;
-  }
-
   /* The globe sits on the caption, not adrift in the middle of a tall screen */
   .app:not(.embed) .globe-canvas,
   .app:not(.embed) .markers {
     top: auto;
-    height: min(100% - 56px - var(--caption), 100vw + 90px);
-  }
-
-  /* A little wider than the screen, so the glow runs off its edges */
-  .app:not(.embed, .panel-open) .globe-canvas,
-  .app:not(.embed, .panel-open) .markers {
-    right: -4vw;
-    left: -4vw;
-  }
-
-  /* Here the title is under the globe, so moved in close it fades out at the top instead */
-  .app:not(.embed) .globe-canvas.zoomed,
-  .app:not(.embed) .markers.zoomed {
-    -webkit-mask-image: linear-gradient(transparent, #000 56px) !important;
-    mask-image: linear-gradient(transparent, #000 56px) !important;
+    height: min(100% - 64px - var(--caption), 100vw + 32px);
   }
 
   .panel {
     display: none;
     position: relative;
-    z-index: 7;
-    margin-top: -24px;
+    z-index: 5;
+    margin-top: -20px;
     overflow: visible;
-    box-shadow: 0 -10px 30px rgba(8, 42, 70, 0.14);
+    box-shadow: none;
+    border-top: 1px solid var(--hairline);
     border-radius: var(--radius) var(--radius) 0 0;
   }
 
@@ -1329,223 +1187,70 @@ button {
   .panel-scroll {
     --pad: 20px;
     overflow: visible;
+    padding: 0 var(--pad) 12px;
   }
 
-  .panel-head {
-    padding-top: 18px;
-    border-radius: var(--radius) var(--radius) 0 0;
-  }
-
-  /* One row that scrolls sideways, so the names below keep the height */
-  .chips {
-    flex-wrap: nowrap;
-    margin-right: calc(-1 * var(--pad));
-    margin-left: calc(-1 * var(--pad));
-    padding: 2px var(--pad);
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .chip {
-    flex: none;
-  }
-
-  .views {
-    margin-top: 10px;
-  }
-
-  .panel-title h1 {
-    font-size: clamp(28px, 8.6vw, var(--text-2xl));
-  }
-
-  .topbar,
-  .app.panel-open .topbar {
-    height: 64px;
-    padding: 0 16px;
-  }
-
-  .brand {
-    height: 30px;
-  }
-
-  /* Solid under the title, fading out over the foot of the globe */
-  .caption {
-    top: auto;
-    right: 0;
-    width: auto;
-    min-height: calc(var(--caption) + 70px);
-    align-content: end;
-    padding: 0 20px 24px;
-    background: linear-gradient(to top, var(--page) calc(var(--caption) - 10px), transparent);
+  .topbar {
+    padding: 0 14px;
   }
 
   .caption h1 {
-    max-width: none;
-    font-size: clamp(38px, 13vw, 64px);
-    line-height: 0.9;
-  }
-
-  .caption p {
-    max-width: none;
-    margin-top: 10px;
-    font-size: var(--text-m);
-  }
-
-  .caption .pill-button {
-    justify-content: center;
-    width: 100%;
-    margin-top: 18px;
+    font-size: 30px;
   }
 
   .panel-footer {
-    padding: 12px 20px max(12px, env(safe-area-inset-bottom));
+    padding: 12px 20px;
   }
 
-  /* On its own backing, so a country turning by behind it cannot hide it */
   .hint {
-    left: 50%;
-    top: 62px;
+    left: 0;
+    right: 0;
+    top: 60px;
     bottom: auto;
-    padding: 4px 14px;
-    border-radius: 999px;
-    background: var(--surface);
-    transform: translateX(-50%);
-    white-space: nowrap;
+    text-align: center;
+  }
+
+  .app.panel-open .hint {
+    display: none;
   }
 
   .stage-controls {
-    right: 16px;
-    bottom: calc(var(--caption) + 8px);
-  }
-
-  .zoom-out {
-    right: 16px;
-    bottom: calc(var(--caption) + 62px);
+    bottom: 32px;
   }
 
   .member-card {
-    width: min(392px, calc(100vw - 16px));
-  }
-
-  .member-card-body {
-    gap: 18px;
-    padding: 18px 20px;
-  }
-
-  .avatar.large {
-    width: 88px;
-    height: 88px;
+    width: min(340px, calc(100vw - 16px));
   }
 }
 
-/* On short screens the teams keep to one row that scrolls sideways */
-@media (max-height: 760px) {
-  .chips {
-    flex-wrap: nowrap;
-    margin-right: calc(-1 * var(--pad));
-    margin-left: calc(-1 * var(--pad));
-    padding: 2px var(--pad);
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .chip {
-    flex: none;
-  }
-}
-
-/* A phone held sideways, or a page zoomed far in: the title stands beside the globe here too */
+/* A phone held sideways: the title stands beside the globe instead of under it */
 
 @media (max-height: 500px) and (orientation: landscape) {
   .app:not(.embed) .hint {
     display: none;
   }
 
-  .app:not(.embed, .panel-open) .stage {
+  .app:not(.embed):not(.panel-open) .stage {
     --caption: 0px;
   }
 
-  .app:not(.embed, .panel-open) .globe-canvas,
-  .app:not(.embed, .panel-open) .markers {
+  .app:not(.embed):not(.panel-open) .globe-canvas,
+  .app:not(.embed):not(.panel-open) .markers {
     inset: 0 0 0 42%;
     height: auto;
   }
 
-  .app:not(.embed) .topbar::before {
+  .app:not(.embed):not(.panel-open) .topbar::before {
     display: none;
   }
 
   .app:not(.embed) .caption {
-    top: 0;
     right: 58%;
-    width: auto;
+    top: 0;
     min-height: 0;
     align-content: center;
-    padding: 48px 0 0 20px;
+    padding: 40px 0 0 20px;
     background: none;
-  }
-
-  .caption h1 {
-    font-size: clamp(34px, 6.6vw, 56px);
-  }
-
-  .caption .pill-button {
-    width: auto;
-    height: 44px;
-    margin-top: 14px;
-    font-size: var(--text-l);
-  }
-
-  .stage-controls {
-    bottom: 16px;
-  }
-
-  .zoom-out {
-    bottom: 70px;
-  }
-
-  /* The pinned heading takes two rows: title, search and Close, then views and teams */
-  .panel-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 16px;
-    padding-top: 10px;
-  }
-
-  .panel-title {
-    display: contents;
-  }
-
-  .panel-title h1 {
-    font-size: var(--text-xl);
-  }
-
-  .search {
-    flex: 1 1 45%;
-    min-width: 0;
-    order: 1;
-    margin: 0;
-  }
-
-  .panel-title .round-button {
-    order: 2;
-  }
-
-  .views {
-    flex: none;
-    order: 3;
-    margin: 0;
-    padding: 0;
-    border: 0;
-  }
-
-  .chips {
-    flex: 1;
-    order: 4;
-    min-width: 0;
-    margin: 0;
-    padding: 2px;
   }
 }
 
@@ -1556,37 +1261,9 @@ button {
     inset: 0 0 24px;
     height: auto;
   }
-}
 
-/* Windows high contrast mode replaces every fill, so what fills alone would say gets an outline */
-
-@media (forced-colors: active) {
-  .chip,
-  .member-card-body,
-  .pill-button {
-    border: 1px solid ButtonBorder;
-  }
-
-  .chip[aria-pressed='true'],
-  .country-row[aria-pressed='true'],
-  .roster-row[aria-current='true'] {
-    outline: 3px solid Highlight;
-    outline-offset: -3px;
-  }
-
-  .view[aria-pressed='true'] {
-    border-color: Highlight;
-  }
-
-  .view:not([aria-pressed='true']) {
-    border-color: Canvas;
-  }
-
-  .country-bar,
-  .stage-segment,
-  .stage-swatch,
-  .marker::before {
-    forced-color-adjust: none;
+  .app.panel-open:not(.embed) .topbar::before {
+    display: none;
   }
 }
 

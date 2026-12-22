@@ -26,7 +26,7 @@ ws.onmessage = ({ data }) => { const m = JSON.parse(data); if (m.id) waiting.get
 const send = (method, params = {}) => new Promise(res => { waiting.set(++seq, res); ws.send(JSON.stringify({ id: seq, method, params })); });
 const js = async e => (await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true })).result?.value;
 
-const SHOWN = `[...document.querySelectorAll('.marker')].filter(m => !m.dataset.more && m.style.display !== 'none' && +m.style.opacity > 0.9)`;
+const SHOWN = `[...document.querySelectorAll('.marker')].filter(m => m.style.display !== 'none' && +m.style.opacity > 0.9)`;
 const spot = name => js(`(() => { const m = ${SHOWN}.find(m => m.getAttribute('aria-label') === ${JSON.stringify(name)}); if (!m) return null; const r = m.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
 // A clear photo with nothing drawn over its centre
 const clear = () => js(`(() => { for (const m of ${SHOWN}) { const r = m.getBoundingClientRect(); const x = r.x + r.width / 2, y = r.y + r.height / 2; if (m.contains(document.elementFromPoint(x, y))) return m.getAttribute('aria-label'); } })()`);
@@ -82,7 +82,7 @@ say((await js(`__w.length > 0 && __w.every(Boolean)`)) && (await pin()) > pinBef
 
 // 4. A photo fading at the rim takes no presses
 await load();
-const rim = await js(`[...document.querySelectorAll('.marker')].filter(m => !m.dataset.more && m.style.display !== 'none' && +m.style.opacity < 0.5).map(m => m.style.pointerEvents)`);
+const rim = await js(`[...document.querySelectorAll('.marker')].filter(m => m.style.display !== 'none' && +m.style.opacity < 0.5).map(m => m.style.pointerEvents)`);
 say(rim.every(v => v === 'none'), 'rim photos take no presses', `${rim.length} faded photos, pointer-events ${[...new Set(rim)].join('/') || 'n/a'}`);
 
 // 5. Phone: tap opens a card; a pinch with the second finger on a photo selects nobody and leaves one-finger turning intact
