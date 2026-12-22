@@ -5,6 +5,7 @@ import { Avatar } from './MemberCard';
 import { loadCountries, paintMap } from '../utils/map';
 import { countryOf } from '../utils/stats';
 import { nudgeApart } from '../utils/nudge';
+import { matchesSearch } from '../utils/search';
 
 const RADIUS = 100;
 const FIT_DISTANCE = 328; // globe fills about 88% of the stage height
@@ -18,6 +19,8 @@ const MAP_WIDTH = Math.PI * 0.88 * Math.min(window.screen.width, window.screen.h
 // While the globe only turns by itself it moves a fraction of a pixel a frame, so 30 frames a second
 // look the same as 60 (or 120 on fast screens) at a fraction of the work
 const IDLE_FRAME_MS = 1000 / 30;
+const KEY_TURN = Math.PI / 18; // 10 degrees for each arrow key press
+const KEY_ZOOM = 0.88;
 // After a drag the globe keeps gliding for a moment, and that glide is drawn at full rate
 const SETTLE_MS = 1500;
 
@@ -52,15 +55,17 @@ function spread(member, placed) {
   return v;
 }
 
-function Globe({ members, selectedId, onSelect, autoRotate, focus, country, theme = 'light', embed = false, children }) {
+function Globe({ members, selectedId, onSelect, autoRotate, focus, country, query = '', theme = 'light', embed = false, children }) {
   const hostRef = useRef(null);
   const cardRef = useRef(null);
   const markersRef = useRef(null);
   const markerEls = useRef(new Map());
   const live = useRef({ points: [], selectedId: null, autoRotate: false });
   const flyTo = useRef(null);
+  const turnBy = useRef(null);
   const paintLand = useRef(null);
   const hadSelection = useRef(false);
+  const focusCard = useRef(false);
   const paintOcean = useRef(null);
   const invalidate = useRef(() => {});
   const painted = useRef('');
@@ -229,12 +234,14 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
     });
     visibility.observe(host);
 
-    // A marker holding keyboard focus must not rotate out of view
+    // A marker holding keyboard focus must not rotate out of view, and a globe turned by keys holds still between them
     let markerFocused = false;
     const layer = markersRef.current;
     const onFocusChange = () => {
-      markerFocused = Boolean(layer.querySelector('.marker:focus-visible'));
+      markerFocused = Boolean(layer.querySelector('.marker:focus-visible')) || host.matches(':focus-visible');
     };
+    host.addEventListener('focusin', onFocusChange);
+    host.addEventListener('focusout', onFocusChange);
     layer.addEventListener('focusin', onFocusChange);
     layer.addEventListener('focusout', onFocusChange);
 
@@ -250,6 +257,17 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       const to = new THREE.Spherical().setFromVector3(target);
       const turn = ((((to.theta - from.theta + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
       flight = { from, to, turn, start: performance.now(), duration: reducedMotion ? 1 : 900 };
+      dirty = true;
+    };
+
+    // Turns by an angle east and north, and scales the distance; stays clear of the poles and the zoom limits
+    turnBy.current = (east, north, scale = 1) => {
+      flight = null;
+      spherical.setFromVector3(camera.position);
+      spherical.theta += east;
+      spherical.phi = clamp(spherical.phi - north, 0.15, Math.PI - 0.15);
+      spherical.radius = clamp(spherical.radius * scale, controls.minDistance, controls.maxDistance);
+      camera.position.setFromSpherical(spherical);
       dirty = true;
     };
 
@@ -345,6 +363,11 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       if (state.cardShown !== true) card.style.visibility = 'visible';
       state.cardShown = true;
       card.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      // A hidden card cannot take focus, so a new one gets it here, on the first frame that shows it
+      if (focusCard.current) {
+        focusCard.current = false;
+        card.querySelector('.member-card-body')?.focus({ preventScroll: true });
+      }
     };
 
     let raf;
@@ -390,6 +413,8 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       cardObserver.disconnect();
       visibility.disconnect();
       layer.removeEventListener('focusin', onFocusChange);
+      host.removeEventListener('focusin', onFocusChange);
+      host.removeEventListener('focusout', onFocusChange);
       layer.removeEventListener('focusout', onFocusChange);
       renderer.domElement.removeEventListener('webglcontextrestored', onRestored);
       invalidate.current = () => {};
@@ -404,6 +429,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
       renderer.dispose();
       renderer.domElement.remove();
       flyTo.current = null;
+      turnBy.current = null;
     };
   }, []);
 
@@ -449,11 +475,28 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
   useEffect(() => {
     if (hadSelection.current && !selectedId) flyTo.current?.({});
     hadSelection.current = Boolean(selectedId);
+    focusCard.current = Boolean(selectedId);
   }, [selectedId]);
 
   useEffect(() => {
     if (focus) flyTo.current?.(focus);
   }, [focus]);
+
+  const onGlobeKey = event => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return; // browser shortcuts, such as page zoom
+    const move = {
+      ArrowLeft: [-KEY_TURN, 0],
+      ArrowRight: [KEY_TURN, 0],
+      ArrowUp: [0, KEY_TURN],
+      ArrowDown: [0, -KEY_TURN],
+      '+': [0, 0, KEY_ZOOM],
+      '=': [0, 0, KEY_ZOOM],
+      '-': [0, 0, 1 / KEY_ZOOM],
+    }[event.key];
+    if (!move) return;
+    event.preventDefault();
+    turnBy.current?.(...move);
+  };
 
   // Markers sit above the canvas, so a wheel or drag that starts on one is passed down to it
   const toCanvas = event =>
@@ -502,7 +545,17 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
 
   return (
     <>
-      <div className="globe-canvas" ref={hostRef} />
+      <div
+        className="globe-canvas"
+        ref={hostRef}
+        role="application"
+        tabIndex={0}
+        aria-label="Globe. Arrow keys turn it, plus and minus zoom."
+        onKeyDown={onGlobeKey}
+      />
+      <p className="globe-keys" aria-hidden="true">
+        Arrow keys turn the globe. + and − zoom.
+      </p>
       <div className={`markers ${intro ? 'intro' : ''}`} ref={markersRef} onPointerDown={startPress}>
         {members.map((member, index) => (
           <button
@@ -511,7 +564,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
               if (el) markerEls.current.set(member.id, el);
               else markerEls.current.delete(member.id);
             }}
-            className={`marker ${country && countryOf(member) !== country ? 'away' : ''}`}
+            className={`marker ${(country && countryOf(member) !== country) || !matchesSearch(member, query) ? 'away' : ''}`}
             data-id={member.id}
             style={{ display: 'none', '--i': index }}
             aria-label={member.name}
@@ -522,7 +575,7 @@ function Globe({ members, selectedId, onSelect, autoRotate, focus, country, them
             <Avatar member={member} size="pin" />
           </button>
         ))}
-        <div className="member-card" ref={cardRef} style={{ visibility: 'hidden' }} aria-live="polite">
+        <div className="member-card" ref={cardRef} style={{ visibility: 'hidden' }}>
           {children}
         </div>
       </div>
