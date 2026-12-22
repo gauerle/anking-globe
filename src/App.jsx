@@ -176,7 +176,7 @@ function App() {
 
   useEffect(() => {
     const onKey = event => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || page === 'admin') return;
       // In the search field, Escape first clears what was typed
       if (event.target.matches?.('input[type=search]') && event.target.value) return;
       // Escape closes the member card first, then the team panel
@@ -188,7 +188,7 @@ function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedId]);
+  }, [selectedId, page]);
 
   // Closing the card returns focus to what opened it, unless focus has already moved elsewhere.
   // A roster row can be gone by then (a new search, a closed list), so the nearest button stands in.
@@ -208,6 +208,13 @@ function App() {
     else if (panelWasOpen.current) document.querySelector('.caption button')?.focus({ preventScroll: true });
     panelWasOpen.current = panelOpen;
   }, [panelOpen]);
+
+  // Leaving the admin page returns focus to the button that opened it
+  const wasAdmin = useRef(false);
+  useEffect(() => {
+    if (page === 'globe' && wasAdmin.current) document.querySelector('.panel-footer button')?.focus({ preventScroll: true });
+    wasAdmin.current = page === 'admin';
+  }, [page]);
 
   useEffect(() => {
     let timer;

@@ -190,9 +190,13 @@ function Panel({
                 value={query}
                 onChange={event => onQuery(event.target.value)}
               />
-              {roster.length === 0 ? (
-                <p className="empty">Nobody matches that search.</p>
-              ) : (
+              {/* Always present, so screen readers announce the result as it changes */}
+              <p className={roster.length === 0 ? 'empty' : 'sr-only'} role="status">
+                {roster.length === 0
+                  ? 'Nobody matches that search.'
+                  : query.trim() && `${roster.length} ${roster.length === 1 ? 'person matches' : 'people match'}`}
+              </p>
+              {roster.length > 0 && (
                 <ul className="roster-list">
                   {roster.map(member => (
                     <li key={member.id}>

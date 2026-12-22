@@ -27,6 +27,11 @@
   font-family: var(--font-body);
 }
 
+/* Headings that take focus when the page changes under a keyboard or screen reader */
+.admin-page [tabindex='-1']:focus {
+  outline: none;
+}
+
 /* Shared buttons: pills, navy for the main action, hairline for the rest */
 
 .back-button,
@@ -283,7 +288,7 @@
   border-radius: var(--radius);
 }
 
-.user-section h3 {
+.user-section h2 {
   font-size: 18px;
   margin-bottom: 8px;
 }
@@ -715,6 +720,12 @@
   background: color-mix(in srgb, var(--navy) 40%, transparent);
 }
 
+/* Behind the window, a click closes it */
+.embed-modal-backdrop {
+  position: absolute;
+  inset: 0;
+}
+
 .embed-modal {
   position: relative;
   width: 100%;
@@ -835,7 +846,7 @@
   font-size: 13px;
 }
 
-.embed-instructions h4 {
+.embed-instructions h3 {
   font-size: 16px;
   margin-bottom: 8px;
 }

@@ -44,8 +44,7 @@ async function loadCutouts(members) {
   return cutouts;
 }
 
-function Poster({ members, teamName, teams = [], teamId, onTeam, theme, onClose }) {
-  const rootRef = useRef(null);
+function Poster({ members, teamName, teams = [], teamId, onTeam, focusTeam, theme, onClose }) {
   const canvasRef = useRef(null);
   const assets = useRef({ photos: new Map() });
   const text = useRef(posterText(teamName));
@@ -54,7 +53,6 @@ function Poster({ members, teamName, teams = [], teamId, onTeam, theme, onClose 
   const [loaded, setLoaded] = useState(0);
   const [error, setError] = useState(null);
   const [look, setLook] = useState(lastLook || theme);
-  const [opener] = useState(() => document.activeElement);
 
   const withPhoto = members.filter(member => getImageUrl(member.image));
 
@@ -139,24 +137,6 @@ function Poster({ members, teamName, teams = [], teamId, onTeam, theme, onClose 
     };
   }, [members]);
 
-  // The page behind is out of reach while the dialog is open, and focus returns to it after
-  useEffect(() => {
-    const behind = [...rootRef.current.parentElement.children].filter(el => el !== rootRef.current);
-    behind.forEach(el => (el.inert = true));
-    return () => {
-      behind.forEach(el => (el.inert = false));
-      opener?.focus?.();
-    };
-  }, []);
-
-  useEffect(() => {
-    const onKey = event => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   const ready = loaded >= withPhoto.length;
   const missing = members.length - withPhoto.length;
 
@@ -177,13 +157,13 @@ function Poster({ members, teamName, teams = [], teamId, onTeam, theme, onClose 
   };
 
   return (
-    <div className="poster" ref={rootRef} role="dialog" aria-modal="true" aria-labelledby="poster-title">
+    <>
       <div className="poster-bar">
         <h2 id="poster-title">Export image</h2>
         {onTeam && (
           <label className="poster-field">
             Team
-            <select value={teamId} onChange={event => onTeam(event.target.value)}>
+            <select value={teamId} onChange={event => onTeam(event.target.value)} autoFocus={focusTeam}>
               <option value="all">Everyone</option>
               {teams.map(group => (
                 <option key={group.id} value={group.id}>
@@ -195,7 +175,7 @@ function Poster({ members, teamName, teams = [], teamId, onTeam, theme, onClose 
         )}
         <label className="poster-field">
           Title
-          <input value={title} onChange={event => setTitle(event.target.value)} autoFocus />
+          <input value={title} onChange={event => setTitle(event.target.value)} autoFocus={!focusTeam} />
         </label>
         <label className="poster-field wide">
           Subtitle
@@ -224,9 +204,9 @@ function Poster({ members, teamName, teams = [], teamId, onTeam, theme, onClose 
         </div>
       </div>
       <div className="poster-preview">
-        <canvas ref={canvasRef} width={WIDTH * PIXELS} height={HEIGHT * PIXELS} aria-label={`${title}: map of ${members.length} members`} />
+        <canvas ref={canvasRef} role="img" width={WIDTH * PIXELS} height={HEIGHT * PIXELS} aria-label={`${title}: map of ${members.length} members`} />
       </div>
-    </div>
+    </>
   );
 }
 

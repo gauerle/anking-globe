@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 
 import { auth, signInWithGoogle, signOutUser, getCurrentToken } from '../config/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { API_BASE, getImageUrl, getAvatarUrl, cleanCards, cleanGroups, cleanUsers } from '../utils/api';
+import Modal from './Modal';
 import '../styles/admin.css';
 
 const Poster = lazy(() => import('./Poster'));
@@ -25,6 +26,11 @@ async function okFetch(url, options) {
   if (!res.ok) throw new Error(`Request failed: ${res.status}`);
   return res;
 }
+
+// Moves focus to a heading once the page has caught up, for when the button that was pressed
+// is gone or its effect is somewhere else on the page
+const focusHeading = selector =>
+  setTimeout(() => document.querySelector(`.admin-page ${selector}`)?.focus(), 0);
 
 // Photos show at 72px at most, so shrink them before upload
 const PHOTO_SIDE = 640;
@@ -116,6 +122,19 @@ function AdminPage({ onBack }) {
   
   const fileInputRef = useRef(null);
   const signingInRef = useRef(false);
+
+  useEffect(() => {
+    const before = document.title;
+    document.title = 'Member Management · AnKing Globe';
+    return () => {
+      document.title = before;
+    };
+  }, []);
+
+  // Each sign-in step replaces the whole page, so focus starts again at its heading
+  useEffect(() => {
+    if (authStatus !== 'checking' && (!document.activeElement || document.activeElement === document.body)) focusHeading('h1');
+  }, [authStatus]);
 
   // Listen for Firebase auth state changes
   // Nothing one account loaded stays on screen for the next
@@ -268,6 +287,7 @@ function AdminPage({ onBack }) {
       if (!res.ok) throw new Error(`Request failed: ${res.status}`);
       setNotification({ type: 'success', message: `Approved ${email}` });
       setTimeout(() => setNotification(null), 3000);
+      focusHeading('.user-section h2');
       loadPendingUsers();
     } catch (err) {
       console.error('Approve error:', err);
@@ -282,6 +302,7 @@ function AdminPage({ onBack }) {
       });
       setNotification({ type: 'success', message: `Denied ${email}` });
       setTimeout(() => setNotification(null), 3000);
+      focusHeading('.user-section h2');
       loadPendingUsers();
     } catch (err) {
       console.error('Deny error:', err);
@@ -295,6 +316,9 @@ function AdminPage({ onBack }) {
         method: 'POST',
         headers: await getAuthHeader()
       });
+      setNotification({ type: 'success', message: `Revoked access for ${email}` });
+      setTimeout(() => setNotification(null), 3000);
+      focusHeading('.user-section h2');
       loadPendingUsers();
     } catch (err) {
       console.error('Revoke error:', err);
@@ -401,6 +425,7 @@ function AdminPage({ onBack }) {
       image: card.image || ''
     });
     setDraftPreview('');
+    focusHeading('.admin-form-panel h2');
   };
 
   const saveCard = async (e) => {
@@ -449,6 +474,9 @@ function AdminPage({ onBack }) {
       await okFetch(`${API_BASE}/cards/${id}`, { method: 'DELETE', headers: await getAuthHeader() });
       loadCards();
       if (selectedCard?.id === id) resetForm();
+      setNotification({ type: 'success', message: 'Member deleted' });
+      setTimeout(() => setNotification(null), 3000);
+      focusHeading('.table-header h2');
     } catch {
       alert('Delete failed');
     }
@@ -468,6 +496,7 @@ function AdminPage({ onBack }) {
       color: group.color || '#9333ea',
       memberIds: group.memberIds || []
     });
+    focusHeading('.admin-form-panel h2');
   };
 
   const toggleMemberInGroup = (cardId) => {
@@ -521,6 +550,7 @@ function AdminPage({ onBack }) {
       if (selectedGroup?.id === id) resetGroupForm();
       setNotification({ type: 'success', message: 'Group deleted' });
       setTimeout(() => setNotification(null), 3000);
+      focusHeading('.table-header h2');
     } catch {
       alert('Delete failed');
     }
@@ -528,6 +558,7 @@ function AdminPage({ onBack }) {
 
   // Export image: null while closed, else 'all' or a group id
   const [exportTeam, setExportTeam] = useState(null);
+  const [exportSwitched, setExportSwitched] = useState(false); // the team was changed inside the window
   const closeExport = useCallback(() => setExportTeam(null), []);
   const exportGroup = groups.find(g => g.id === exportTeam);
   const exportMembers = exportGroup ? cards.filter(card => exportGroup.memberIds?.includes(card.id)) : cards;
@@ -634,20 +665,20 @@ function AdminPage({ onBack }) {
   };
 
   // Auth screens
-  if (authStatus === 'checking') return <div className="admin-page"><div className="admin-auth"><div className="auth-loading">Checking authentication...</div></div></div>;
+  if (authStatus === 'checking') return <main className="admin-page"><div className="admin-auth"><div className="auth-loading" role="status">Checking authentication...</div></div></main>;
 
   if (authStatus === 'error') return (
-    <div className="admin-page"><div className="admin-auth">
+    <main className="admin-page"><div className="admin-auth">
       <button className="back-button" onClick={onBack}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to Globe</button>
-      <div className="auth-card error"><h1>Authentication Error</h1><button onClick={handleSignOut}>Try Again</button></div>
-    </div></div>
+      <div className="auth-card error"><h1 tabIndex={-1}>Authentication Error</h1><button onClick={handleSignOut}>Try Again</button></div>
+    </div></main>
   );
 
   if (authStatus === 'none') return (
-    <div className="admin-page"><div className="admin-auth">
+    <main className="admin-page"><div className="admin-auth">
       <button className="back-button" onClick={onBack}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to Globe</button>
       <div className="auth-card">
-        <h1>Admin Access</h1>
+        <h1 tabIndex={-1}>Admin Access</h1>
         <p>Sign in with Google to request access.</p>
         <button className="google-sign-in-btn" onClick={handleSignIn}>
           <svg width="18" height="18" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
@@ -655,13 +686,13 @@ function AdminPage({ onBack }) {
         </button>
         <p className="auth-note">Admins will be notified to approve your request.</p>
       </div>
-    </div></div>
+    </div></main>
   );
 
   if (authStatus === 'pending') return (
-    <div className="admin-page"><div className="admin-auth">
+    <main className="admin-page"><div className="admin-auth">
       <button className="back-button" onClick={onBack}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to Globe</button>
-      <div className="auth-card pending"><h1>Access Pending</h1>
+      <div className="auth-card pending"><h1 tabIndex={-1}>Access Pending</h1>
         {currentUser && <div className="pending-user-info">{currentUser.picture && <img src={currentUser.picture} alt="" className="pending-avatar"/>}<p><strong>{currentUser.username}</strong></p><p>{currentUser.email}</p></div>}
         <p>An admin has been notified and will review your request.</p>
         <button className="google-sign-in-btn" onClick={handleSignOut}>
@@ -673,28 +704,28 @@ function AdminPage({ onBack }) {
           Use another account
         </button>
       </div>
-    </div></div>
+    </div></main>
   );
 
   // Main admin UI
   return (
-    <div className="admin-page">
+    <main className="admin-page">
       <div className="admin-header">
         <button className="back-button" onClick={onBack}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to Globe</button>
         <img src={import.meta.env.BASE_URL + 'anking-logo.svg'} alt="AnKing" className="admin-logo"/>
-        <h1>Member Management</h1>
+        <h1 tabIndex={-1}>Member Management</h1>
         <div className="admin-user">
           {currentUser?.picture && <img src={currentUser.picture} alt="" className="user-avatar"/>}
           <span>{currentUser?.username || currentUser?.email}</span>
           {isAdmin && <span className="admin-badge">Admin</span>}
-          {isAdmin && <button className={`user-mgmt-btn ${showUserManagement ? 'active' : ''}`} onClick={() => { setShowUserManagement(!showUserManagement); loadPendingUsers(); }}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Users{pendingUsers.length > 0 && <span className="pending-count">{pendingUsers.length}</span>}
+          {isAdmin && <button className={`user-mgmt-btn ${showUserManagement ? 'active' : ''}`} aria-expanded={showUserManagement} onClick={() => { setShowUserManagement(!showUserManagement); loadPendingUsers(); }}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Users{pendingUsers.length > 0 && <span className="pending-count">{pendingUsers.length}<span className="sr-only"> pending</span></span>}
           </button>}
           <button className="embed-btn" onClick={() => setShowEmbedModal(true)}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
             Embed
           </button>
-          <button className="embed-btn" onClick={() => setExportTeam('all')} disabled={cards.length === 0}>
+          <button className="embed-btn" onClick={() => { setExportSwitched(false); setExportTeam('all'); }} disabled={cards.length === 0}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
             Export image
           </button>
@@ -715,35 +746,39 @@ function AdminPage({ onBack }) {
 
       {isAdmin && showUserManagement && (
         <div className="user-management-panel">
-          <div className="user-section"><h3>Pending ({pendingUsers.length})</h3>
-            {pendingUsers.length === 0 ? <p className="no-users">No pending requests</p> : <ul>{pendingUsers.map(u => <li key={u.email}><div className="user-info">{u.picture && <img src={u.picture} alt="" className="list-avatar"/>}<div><span className="user-name">{u.username}</span><span className="user-email">{u.email}</span></div></div><div className="user-actions"><button className="approve" onClick={() => approveUser(u.email)}>Approve</button><button className="deny" onClick={() => denyUser(u.email)}>Deny</button></div></li>)}</ul>}
+          <div className="user-section"><h2 tabIndex={-1}>Pending ({pendingUsers.length})</h2>
+            {pendingUsers.length === 0 ? <p className="no-users">No pending requests</p> : <ul>{pendingUsers.map(u => <li key={u.email}><div className="user-info">{u.picture && <img src={u.picture} alt="" className="list-avatar"/>}<div><span className="user-name">{u.username}</span><span className="user-email">{u.email}</span></div></div><div className="user-actions"><button className="approve" onClick={() => approveUser(u.email)} aria-label={`Approve ${u.email}`}>Approve</button><button className="deny" onClick={() => denyUser(u.email)} aria-label={`Deny ${u.email}`}>Deny</button></div></li>)}</ul>}
           </div>
-          <div className="user-section"><h3>Approved ({approvedUsers.length})</h3>
-            <ul>{approvedUsers.map(u => <li key={u.email}><div className="user-info">{u.picture && <img src={u.picture} alt="" className="list-avatar"/>}<div><span className="user-name">{u.username || 'Unknown'}</span><span className="user-email">{u.email}</span></div></div><button className="revoke" onClick={() => revokeUser(u.email)}>Revoke</button></li>)}</ul>
+          <div className="user-section"><h2>Approved ({approvedUsers.length})</h2>
+            <ul>{approvedUsers.map(u => <li key={u.email}><div className="user-info">{u.picture && <img src={u.picture} alt="" className="list-avatar"/>}<div><span className="user-name">{u.username || 'Unknown'}</span><span className="user-email">{u.email}</span></div></div><button className="revoke" onClick={() => revokeUser(u.email)} aria-label={`Revoke access for ${u.email}`}>Revoke</button></li>)}</ul>
           </div>
         </div>
       )}
 
       {exportTeam && (
         <Suspense fallback={null}>
-          <Poster
-            key={exportTeam}
-            members={exportMembers}
-            teamName={exportGroup?.name}
-            teams={groups}
-            teamId={exportTeam}
-            onTeam={setExportTeam}
-            theme="light"
-            onClose={closeExport}
-          />
+          <Modal className="poster" labelledBy="poster-title" onClose={closeExport}>
+            <Poster
+              key={exportTeam}
+              members={exportMembers}
+              teamName={exportGroup?.name}
+              teams={groups}
+              teamId={exportTeam}
+              onTeam={id => { setExportSwitched(true); setExportTeam(id); }}
+              focusTeam={exportSwitched}
+              theme="light"
+              onClose={closeExport}
+            />
+          </Modal>
         </Suspense>
       )}
 
       {showEmbedModal && (
-        <div className="embed-modal-overlay" onClick={() => setShowEmbedModal(false)}>
-          <div className="embed-modal" onClick={e => e.stopPropagation()}>
-            <button className="embed-modal-close" onClick={() => setShowEmbedModal(false)}>×</button>
-            <h2>Embed Globe</h2>
+        <Modal className="embed-modal-overlay" labelledBy="embed-title" onClose={() => setShowEmbedModal(false)}>
+          <div className="embed-modal-backdrop" onClick={() => setShowEmbedModal(false)} />
+          <div className="embed-modal">
+            <button className="embed-modal-close" onClick={() => setShowEmbedModal(false)} aria-label="Close"><span aria-hidden="true">×</span></button>
+            <h2 id="embed-title">Embed Globe</h2>
             <p className="embed-description">
               Embed the <strong>live globe</strong> on any website. It shows real-time data.
             </p>
@@ -804,7 +839,7 @@ function AdminPage({ onBack }) {
             </div>
             
             <div className="embed-instructions">
-              <h4>How to use:</h4>
+              <h3>How to use:</h3>
               <ul>
                 <li><strong>Discourse:</strong> Paste in an HTML block</li>
                 <li><strong>Wix:</strong> Add "Embed HTML" element</li>
@@ -812,14 +847,16 @@ function AdminPage({ onBack }) {
               </ul>
               <p className="embed-note">Live data. Updates automatically.</p>
             </div>
+            <p className="sr-only" role="status">{embedCopied && 'Embed code copied'}</p>
           </div>
-        </div>
+        </Modal>
       )}
 
       {/* Tab Navigation */}
       <div className="admin-tabs">
         <button 
           className={`admin-tab ${activeTab === 'members' ? 'active' : ''}`}
+          aria-pressed={activeTab === 'members'}
           onClick={() => setActiveTab('members')}
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -832,6 +869,7 @@ function AdminPage({ onBack }) {
         </button>
         <button 
           className={`admin-tab ${activeTab === 'groups' ? 'active' : ''}`}
+          aria-pressed={activeTab === 'groups'}
           onClick={() => setActiveTab('groups')}
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -848,7 +886,7 @@ function AdminPage({ onBack }) {
       {activeTab === 'members' && (
         <div className="admin-content">
           <div className="admin-form-panel">
-            <h2>{selectedCard ? 'Edit Member' : 'Add New Member'}</h2>
+            <h2 tabIndex={-1}>{selectedCard ? 'Edit Member' : 'Add New Member'}</h2>
             <form onSubmit={saveCard}>
               <div className="form-group"><label htmlFor="member-name">Name *</label><input id="member-name" type="text" value={formData.name} onChange={e => handleFormChange('name', e.target.value)} placeholder="John Doe" required/></div>
               <div className="form-group"><label htmlFor="member-title">Title / Role</label><input id="member-title" type="text" value={formData.title} onChange={e => handleFormChange('title', e.target.value)} placeholder="Medical Student..."/></div>
@@ -881,19 +919,19 @@ function AdminPage({ onBack }) {
                 </div>
                 {formData.image && <div className="image-preview"><img src={formData.image.startsWith('draft:') ? draftPreview : getImageUrl(formData.image)} alt="Preview"/></div>}
               </div>
-              <div className="form-actions"><button type="submit" className="primary" disabled={loading}>{loading ? 'Saving...' : (selectedCard ? 'Update' : 'Add Member')}</button>{selectedCard && <button type="button" className="secondary" onClick={resetForm}>Cancel</button>}</div>
+              <div className="form-actions"><button type="submit" className="primary" disabled={loading}>{loading ? 'Saving...' : (selectedCard ? 'Update' : 'Add Member')}</button>{selectedCard && <button type="button" className="secondary" onClick={() => { resetForm(); focusHeading('.admin-form-panel h2'); }}>Cancel</button>}</div>
             </form>
           </div>
           
           <div className="admin-table-panel">
-            <div className="table-header"><h2>Members ({cards.length})</h2></div>
+            <div className="table-header"><h2 tabIndex={-1}>Members ({cards.length})</h2></div>
             <div className="table-container">
               <table><thead><tr><th>Image</th><th>Name</th><th>Title</th><th>University</th><th>Location</th><th>Lat</th><th>Lng</th><th>Actions</th></tr></thead>
                 <tbody>{cards.map(c => <tr key={c.id} className={selectedCard?.id === c.id ? 'selected' : ''} onClick={() => selectCardForEdit(c)}>
                   <td className="img-cell">{c.image ? <img src={getImageUrl(c.image)} alt={c.name}/> : <div className="no-image">?</div>}</td>
                   <td className="name-cell">{c.name}</td><td>{c.title || '-'}</td><td className="uni-cell">{c.university || '-'}</td><td className="location-cell">{c.location}</td>
                   <td className="coord-cell">{c.lat?.toFixed(2)}</td><td className="coord-cell">{c.lng?.toFixed(2)}</td>
-                  <td className="actions-cell"><button className="edit-btn" onClick={e => { e.stopPropagation(); selectCardForEdit(c); }}>Edit</button><button className="delete-btn" onClick={e => { e.stopPropagation(); deleteCard(c.id); }}>Delete</button></td>
+                  <td className="actions-cell"><button className="edit-btn" onClick={e => { e.stopPropagation(); selectCardForEdit(c); }} aria-label={`Edit ${c.name}`}>Edit</button><button className="delete-btn" onClick={e => { e.stopPropagation(); deleteCard(c.id); }} aria-label={`Delete ${c.name}`}>Delete</button></td>
                 </tr>)}{cards.length === 0 && <tr><td colSpan="8" className="empty-row">No members yet.</td></tr>}</tbody>
               </table>
             </div>
@@ -905,7 +943,7 @@ function AdminPage({ onBack }) {
       {activeTab === 'groups' && (
         <div className="admin-content">
           <div className="admin-form-panel">
-            <h2>{selectedGroup ? 'Edit Subgroup' : 'Create Subgroup'}</h2>
+            <h2 tabIndex={-1}>{selectedGroup ? 'Edit Subgroup' : 'Create Subgroup'}</h2>
             <form onSubmit={saveGroup}>
               <div className="form-group">
                 <label htmlFor="group-name">Group Name *</label>
@@ -942,14 +980,14 @@ function AdminPage({ onBack }) {
                   {groupsLoading ? 'Saving...' : (selectedGroup ? 'Update Group' : 'Create Group')}
                 </button>
                 {selectedGroup && (
-                  <button type="button" className="secondary" onClick={resetGroupForm}>Cancel</button>
+                  <button type="button" className="secondary" onClick={() => { resetGroupForm(); focusHeading('.admin-form-panel h2'); }}>Cancel</button>
                 )}
               </div>
             </form>
           </div>
           
           <div className="admin-table-panel">
-            <div className="table-header"><h2>Subgroups ({groups.length})</h2></div>
+            <div className="table-header"><h2 tabIndex={-1}>Subgroups ({groups.length})</h2></div>
             <div className="table-container">
               <table>
                 <thead>
@@ -980,8 +1018,8 @@ function AdminPage({ onBack }) {
                         )}
                       </td>
                       <td className="actions-cell">
-                        <button className="edit-btn" onClick={e => { e.stopPropagation(); selectGroupForEdit(g); }}>Edit</button>
-                        <button className="delete-btn" onClick={e => { e.stopPropagation(); deleteGroup(g.id); }}>Delete</button>
+                        <button className="edit-btn" onClick={e => { e.stopPropagation(); selectGroupForEdit(g); }} aria-label={`Edit ${g.name}`}>Edit</button>
+                        <button className="delete-btn" onClick={e => { e.stopPropagation(); deleteGroup(g.id); }} aria-label={`Delete ${g.name}`}>Delete</button>
                       </td>
                     </tr>
                   ))}
@@ -995,12 +1033,15 @@ function AdminPage({ onBack }) {
         </div>
       )}
 
-      {notification && (
-        <div className={`toast-notification ${notification.type}`}>
-          {notification.message}
-        </div>
-      )}
-    </div>
+      {/* Always present, so screen readers announce each notice as it arrives */}
+      <div role="status">
+        {notification && (
+          <div className={`toast-notification ${notification.type}`}>
+            {notification.message}
+          </div>
+        )}
+      </div>
+    </main>
   );
 }
 
