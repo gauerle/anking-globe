@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { Avatar } from './MemberCard';
+import CopyLink from './CopyLink';
 import { countryOf, stageOf, tally, STAGES, teamLabel } from '../utils/stats';
 import { byName, matchesSearch } from '../utils/search';
+import { ANKING_URL, JOIN_URL } from '../utils/links';
 
 const TOP_COUNTRIES = 5;
 
@@ -19,6 +21,8 @@ function Panel({
   onTeam,
   country,
   onCountry,
+  teamUrl,
+  countryUrl,
   query,
   onQuery,
   selectedId,
@@ -117,7 +121,14 @@ function Panel({
 
             {groups.length > 0 && (
               <section className="block">
-                <h2 className="block-title">Team</h2>
+                <h2 className="block-title">
+                  Team
+                  {teamId !== 'all' && (
+                    <span className="block-note">
+                      <CopyLink url={teamUrl} label="Copy team link" />
+                    </span>
+                  )}
+                </h2>
                 <div className="chips">
                   <button className="chip" aria-pressed={teamId === 'all'} onClick={() => onTeam('all')}>
                     Everyone<span className="chip-count">{totalCount}</span>
@@ -141,9 +152,12 @@ function Panel({
               <h2 className="block-title">
                 Countries
                 {country && (
-                  <button className="text-button block-note" onClick={() => onCountry(null)}>
-                    Show all
-                  </button>
+                  <span className="block-note block-actions">
+                    <CopyLink url={countryUrl} label="Copy country link" />
+                    <button className="text-button" onClick={() => onCountry(null)}>
+                      Show all
+                    </button>
+                  </span>
                 )}
               </h2>
               <ul className="country-list">
@@ -244,6 +258,14 @@ function Panel({
       </div>
 
       <footer className="panel-footer">
+        <a className="text-button" href={ANKING_URL} target="_blank" rel="noopener noreferrer">
+          AnKing website
+        </a>
+        {JOIN_URL && (
+          <a className="text-button" href={JOIN_URL} target="_blank" rel="noopener noreferrer">
+            Join the team
+          </a>
+        )}
         <button className="text-button" onClick={onManage}>
           Manage members
         </button>

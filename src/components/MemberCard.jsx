@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { getImageUrl } from '../utils/api';
 import { initials } from '../utils/stats';
+import CopyLink from './CopyLink';
 
 export function Avatar({ member, size = '' }) {
   const [status, setStatus] = useState('loading');
@@ -25,7 +26,7 @@ export function Avatar({ member, size = '' }) {
   );
 }
 
-function MemberCard({ member, onClose }) {
+function MemberCard({ member, url, onClose }) {
   const id = useId();
   const ref = useRef(null);
 
@@ -43,6 +44,7 @@ function MemberCard({ member, onClose }) {
           {member.university && <p className="member-meta">{member.university}</p>}
           <p className="member-meta">{member.location}</p>
         </div>
+        {url && <CopyLink url={url} />}
       </div>
       <button className="member-close" onClick={onClose} aria-label="Close">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">

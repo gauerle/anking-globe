@@ -8,6 +8,7 @@ import { useGroups } from './hooks/useGroups';
 import { countryOf, centroid, teamLabel } from './utils/stats';
 import { loadOrReload } from './utils/loadOnce';
 import { matchesSearch } from './utils/search';
+import { ANKING_URL, readView, viewSearch } from './utils/links';
 
 const reloadOnMissing = (name, load) => () =>
   loadOrReload(name, load, { storage: () => sessionStorage, reload: () => window.location.reload() });
@@ -32,7 +33,8 @@ const FRAMED = (() => {
   }
 })();
 const IS_EMBED = params.get('embed') === 'true';
-const EMBED_GROUP = params.get('group') || 'all';
+// The member, team or country the address links to
+const LINKED = readView(window.location.search);
 const THEME_KEY = 'anking-globe-theme';
 
 // Storage can be blocked inside an embed, so the saved theme is optional
@@ -48,6 +50,9 @@ const TOUCH = window.matchMedia('(pointer: coarse)').matches;
 
 const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const BASE = import.meta.env.BASE_URL;
+
+// The full address of a view, for sharing
+const viewUrl = view => window.location.origin + BASE + viewSearch(view);
 
 // The sentence shown for each kind of notice. Text from the URL itself is never shown.
 const NOTICES = {
@@ -80,10 +85,10 @@ function App() {
   const { cards, loading, error, refetch } = useCards();
   const { groups, loading: groupsLoading, error: groupsError, refetch: refetchGroups } = useGroups();
 
-  const [teamId, setTeamId] = useState(IS_EMBED ? EMBED_GROUP : 'all');
-  const [country, setCountry] = useState(null);
+  const [teamId, setTeamId] = useState(LINKED.team);
+  const [pickedCountry, setCountry] = useState(LINKED.country);
   const [query, setQuery] = useState('');
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedId, setSelectedId] = useState(LINKED.member);
   const [autoRotate, setAutoRotate] = useState(!REDUCED_MOTION);
   const [focus, setFocus] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -125,7 +130,7 @@ function App() {
   const team = teams.find(group => group.id === teamId);
 
   // An embed made for one team never falls back to everyone
-  const teamMissing = IS_EMBED && EMBED_GROUP !== 'all' && !team;
+  const teamMissing = IS_EMBED && LINKED.team !== 'all' && !team;
   const embedNote =
     error || (teamMissing && groupsError)
       ? 'The team did not load'
@@ -144,14 +149,35 @@ function App() {
 
   const countryCount = useMemo(() => new Set(members.map(countryOf).filter(Boolean)).size, [members]);
   const selected = members.find(member => member.id === selectedId) || null;
+  // A link can name a country nobody is in any more
+  const country = members.some(member => countryOf(member) === pickedCountry) ? pickedCountry : null;
+  const teamUrl = viewUrl({ team: team ? team.id : 'all' });
 
-  // Choosing a team (or embedding one) turns the globe to where that team is.
-  // A spread-out team averages out near the pole, so keep the view near the equator.
+  // The address follows the view, so copying it shares what is on screen
   useEffect(() => {
+    if (IS_EMBED) return;
+    const { pathname, search, hash } = window.location;
+    const next = viewSearch({ team: teamId, country: pickedCountry, member: selectedId }, search);
+    if (next !== search) window.history.replaceState(null, '', pathname + next + hash);
+  }, [teamId, pickedCountry, selectedId]);
+
+  // Opening a link turns the globe to its member or country. Choosing a team (or embedding one)
+  // turns it to where that team is.
+  // A spread-out team averages out near the pole, so keep the view near the equator.
+  const linkedMemberLoaded = members.some(member => member.id === LINKED.member);
+  useEffect(() => {
+    if (selected) {
+      setFocus({ lat: selected.lat, lng: selected.lng, zoom: true });
+      return;
+    }
+    if (country) {
+      setFocus(centroid(members.filter(member => countryOf(member) === country)));
+      return;
+    }
     if (!team || members.length === 0) return;
     const { lat, lng } = centroid(members);
     setFocus({ lat: Math.max(-30, Math.min(40, lat)), lng });
-  }, [team?.id, members.length > 0]);
+  }, [team?.id, members.length > 0, linkedMemberLoaded]);
 
   // Where the roster was when a phone jumped up to the globe, to return to when the card closes
   const rosterScroll = useRef(null);
@@ -344,7 +370,14 @@ function App() {
     );
   }
 
-  const memberCard = selected && <MemberCard key={selected.id} member={selected} onClose={() => setSelectedId(null)} />;
+  const memberCard = selected && (
+    <MemberCard
+      key={selected.id}
+      member={selected}
+      url={IS_EMBED ? null : viewUrl({ team: 'all', member: selected.id })}
+      onClose={() => setSelectedId(null)}
+    />
+  );
 
   return (
     <div className={`app ${IS_EMBED ? 'embed' : ''} ${panelOpen ? 'panel-open' : ''}`}>
@@ -356,6 +389,8 @@ function App() {
           onTeam={selectTeam}
           country={country}
           onCountry={selectCountry}
+          teamUrl={teamUrl}
+          countryUrl={viewUrl({ team: team ? team.id : 'all', country })}
           query={query}
           onQuery={setQuery}
           selectedId={selected?.id}
@@ -374,7 +409,9 @@ function App() {
       <main className="stage">
         {!IS_EMBED && (
           <header className="topbar">
-            <img className="brand" src={`${BASE}anking-logo.svg`} alt="AnKing" />
+            <a className="brand-link" href={ANKING_URL} target="_blank" rel="noopener noreferrer">
+              <img className="brand" src={`${BASE}anking-logo.svg`} alt="AnKing website" />
+            </a>
             <div className="topbar-actions">
               <button
                 className="round-button"
@@ -412,7 +449,7 @@ function App() {
 
         {!IS_EMBED && (
           <div className="caption">
-            <h1>The AnKing team</h1>
+            <h1>{team ? teamLabel(team.name) : 'The AnKing team'}</h1>
             {error ? (
               <p role="alert">The team did not load.</p>
             ) : (
@@ -488,6 +525,16 @@ function App() {
             <img src={`${BASE}anking-icon.svg`} alt="AnKing" />
             {embedNote || `${team ? teamLabel(team.name) : 'AnKing team'} · ${members.length}`}
           </p>
+        )}
+        {IS_EMBED && (
+          <a
+            className="embed-open"
+            href={viewUrl({ team: team ? team.id : 'all', member: selected?.id })}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open full globe
+          </a>
         )}
 
         {!IS_EMBED && !globeFailed && members.length > 0 && (
