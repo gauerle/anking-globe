@@ -533,6 +533,34 @@ header.intro {
   inset: 0;
 }
 
+/* Stands where the globe would be when it cannot start */
+.globe-failed {
+  position: absolute;
+  inset: 64px 0 var(--caption) 0;
+  display: grid;
+  place-content: center;
+  padding: 16px;
+  text-align: center;
+}
+
+.app.embed .globe-failed {
+  inset: 0;
+}
+
+.globe-failed .member-card-body {
+  width: min(340px, 100%);
+  text-align: left;
+}
+
+.load-failed {
+  display: grid;
+  min-height: 100vh;
+  place-content: center;
+  justify-items: center;
+  gap: 16px;
+  padding: 16px;
+}
+
 /* A soft halo hugs the rim of the globe */
 .globe-canvas {
   background: radial-gradient(circle closest-side, var(--glow) 86%, transparent 100%);
