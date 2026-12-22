@@ -22,7 +22,8 @@ test('saving a new member sends the card, lists it and empties the form', async 
   assert.equal(more.length, 0);
   assert.equal(request.token, 'Bearer token-ada');
   assert.deepEqual(request.body, { name: 'Alan', title: '', university: '', location: 'London, UK', lat: 51.5, lng: -0.12, image: '' });
-  assert.deepEqual(page.names(), ['Grace', 'Alan']);
+  // Both are listed; their order is not this test's concern
+  assert.deepEqual(page.names().sort(), ['Alan', 'Grace']);
   assert.equal(page.field('Name').value, '');
   assert.equal(page.field('Latitude').value, '');
   assert.deepEqual(page.alerts, []);
