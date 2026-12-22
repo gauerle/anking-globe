@@ -204,16 +204,20 @@ function Panel({
                 value={query}
                 onChange={event => onQuery(event.target.value)}
               />
-              {roster.length === 0 ? (
-                <p className="empty">
-                  {nobody}{' '}
-                  {query.trim() && (country || teamName) && (
-                    <button className="text-button" onClick={() => onTeam('all')}>
-                      Search everyone
-                    </button>
-                  )}
-                </p>
-              ) : (
+              {/* Always present, so screen readers announce the result as it changes */}
+              <p className={roster.length === 0 ? 'empty' : 'sr-only'}>
+                <span role="status">
+                  {roster.length === 0
+                    ? nobody
+                    : query.trim() && `${roster.length} ${roster.length === 1 ? 'person matches' : 'people match'}`}
+                </span>{' '}
+                {roster.length === 0 && query.trim() && (country || teamName) && (
+                  <button className="text-button" onClick={() => onTeam('all')}>
+                    Search everyone
+                  </button>
+                )}
+              </p>
+              {roster.length > 0 && (
                 <ul className="roster-list">
                   {roster.map(member => (
                     <li key={member.id}>

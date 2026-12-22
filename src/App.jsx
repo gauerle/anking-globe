@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspens
 import Panel from './components/Panel';
 import MemberCard from './components/MemberCard';
 import ErrorBoundary from './components/ErrorBoundary';
+import EmbedList from './components/EmbedList';
 import { useCards } from './hooks/useCards';
 import { useGroups } from './hooks/useGroups';
 import { countryOf, centroid, teamLabel } from './utils/stats';
@@ -88,6 +89,7 @@ function App() {
   const [notice, setNotice] = useState(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [globeFailed, setGlobeFailed] = useState(false);
+  const [listOpen, setListOpen] = useState(false); // the embed's member list
   const [theme, setTheme] = useState(() =>
     (params.get('theme') || savedTheme()) === 'dark' ? 'dark' : 'light'
   );
@@ -159,6 +161,7 @@ function App() {
     rosterScroll.current = null;
   }, [selectedId]);
 
+  const cardOpener = useRef(null);
   const selectMember = useCallback(
     id => {
       const member = members.find(m => m.id === id);
@@ -166,6 +169,12 @@ function App() {
         setSelectedId(null);
         return;
       }
+      // The card takes keyboard focus once it shows (see Globe), and gives it back here when it closes
+      const from = document.activeElement;
+      if (!from?.closest('.member-card-body')) {
+        cardOpener.current = from?.closest('.roster-row, .marker') || document.querySelector(`.marker[data-id="${CSS.escape(id)}"]`);
+      }
+      setListOpen(false);
       setSelectedId(id);
       setFocus({ lat: member.lat, lng: member.lng, zoom: true });
       if (window.scrollY > 0) rosterScroll.current = window.scrollY;
@@ -195,15 +204,29 @@ function App() {
 
   useEffect(() => {
     const onKey = event => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || page === 'admin') return;
       // In the search field, Escape first clears what was typed
       if (event.target.matches?.('input[type=search]') && event.target.value) return;
       // Escape closes the member card first, then the team panel
       if (selectedId) setSelectedId(null);
-      else setPanelOpen(false);
+      else {
+        setPanelOpen(false);
+        setListOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
+  }, [selectedId, page]);
+
+  // Closing the card returns focus to what opened it, unless focus has already moved elsewhere.
+  // A roster row can be gone by then (a new search, a closed list), so the nearest button stands in.
+  useEffect(() => {
+    if (selectedId || !cardOpener.current) return;
+    const opener = cardOpener.current;
+    cardOpener.current = null;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const back = [opener, ...document.querySelectorAll('.panel-head button, .embed-list button, .caption button')];
+    back.find(el => el.isConnected && el.checkVisibility({ visibilityProperty: true }))?.focus({ preventScroll: true });
   }, [selectedId]);
 
   // Keyboard focus follows the panel as it opens and closes
@@ -213,6 +236,13 @@ function App() {
     else if (panelWasOpen.current) document.querySelector('.caption button')?.focus({ preventScroll: true });
     panelWasOpen.current = panelOpen;
   }, [panelOpen]);
+
+  // Leaving the admin page returns focus to the button that opened it
+  const wasAdmin = useRef(false);
+  useEffect(() => {
+    if (page === 'globe' && wasAdmin.current) document.querySelector('.panel-footer button')?.focus({ preventScroll: true });
+    wasAdmin.current = page === 'admin';
+  }, [page]);
 
   useEffect(() => {
     let timer;
@@ -415,6 +445,18 @@ function App() {
               </button>
             )}
           </div>
+        )}
+
+        {IS_EMBED && members.length > 0 && (
+          <EmbedList
+            members={members}
+            open={listOpen}
+            onOpen={setListOpen}
+            onSelect={id => {
+              if (id === selectedId) setListOpen(false);
+              else selectMember(id);
+            }}
+          />
         )}
 
         <ErrorBoundary
