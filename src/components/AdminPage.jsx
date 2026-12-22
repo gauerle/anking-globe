@@ -899,7 +899,7 @@ function AdminPage({ onBack }) {
                   <td className="name-cell">{c.name}</td><td>{c.title || '-'}</td><td className="uni-cell">{c.university || '-'}</td><td className="location-cell">{c.location}</td>
                   <td className="coord-cell">{c.lat?.toFixed(2)}</td><td className="coord-cell">{c.lng?.toFixed(2)}</td>
                   <td className="actions-cell"><button className="edit-btn" onClick={e => { e.stopPropagation(); selectCardForEdit(c); }}>Edit</button><button className="delete-btn" onClick={e => { e.stopPropagation(); deleteCard(c.id); }}>Delete</button></td>
-                </tr>)}{cards.length === 0 && <tr><td colSpan="8" className="empty-row">{loadFailed.cards ? <>Members did not load. <button type="button" onClick={loadCards}>Try again</button></> : 'No members yet.'}</td></tr>}</tbody>
+                </tr>)}{cards.length === 0 && <tr><td colSpan="8" className="empty-row">{loadFailed.cards ? <>Members did not load. <button type="button" className="edit-btn" onClick={loadCards}>Try again</button></> : 'No members yet.'}</td></tr>}</tbody>
               </table>
             </div>
           </div>
@@ -990,7 +990,7 @@ function AdminPage({ onBack }) {
                     </tr>
                   ))}
                   {groups.length === 0 && (
-                    <tr><td colSpan="3" className="empty-row">{loadFailed.groups ? <>Subgroups did not load. <button type="button" onClick={loadGroups}>Try again</button></> : 'No subgroups yet. Create one to organize members.'}</td></tr>
+                    <tr><td colSpan="3" className="empty-row">{loadFailed.groups ? <>Subgroups did not load. <button type="button" className="edit-btn" onClick={loadGroups}>Try again</button></> : 'No subgroups yet. Create one to organize members.'}</td></tr>
                   )}
                 </tbody>
               </table>
